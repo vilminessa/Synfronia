@@ -333,7 +333,9 @@
     var links = [];
     String(text || "").split(/\r?\n/).forEach(function(line) {
       line.split(/(?=https?:\/\/)/).forEach(function(part) {
-        var s = part.trim().replace(/[.,;)\]]+$/, "");
+        // хвостовая пунктуация: и «(» - markdown-вставка [текст](url) режется
+        // на «url](» + «url)», иначе первый фрагмент уходил бы с «](»
+        var s = part.trim().replace(/[.,;)(\]]+$/, "");
         if (/^https?:\/\//i.test(s)) links.push(s);
       });
     });

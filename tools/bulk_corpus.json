@@ -1,0 +1,18 @@
+[
+  {"why": "одна ссылка", "input": "https://youtu.be/a", "urls": ["https://youtu.be/a"], "skipped": 0},
+  {"why": "пробелы по краям и пустые строки", "input": "  https://a  \n\n   \nhttp://b  ", "urls": ["https://a", "http://b"], "skipped": 0},
+  {"why": "комментарии # пропускаются", "input": "# шапка\nhttps://a\n  # хвост", "urls": ["https://a"], "skipped": 0},
+  {"why": "дубликаты убираются, порядок ввода сохраняется", "input": "https://a\nhttps://b\nhttps://a\nhttps://c\nhttps://b", "urls": ["https://a", "https://b", "https://c"], "skipped": 0},
+  {"why": "не-ссылка считается пропущенной", "input": "не ссылка\nhttps://a\nftp://b", "urls": ["https://a"], "skipped": 2},
+  {"why": "схема регистронезависима и сохраняется как введена", "input": "HTTPS://A\nHttp://B", "urls": ["HTTPS://A", "Http://B"], "skipped": 0},
+  {"why": "CRLF из буфера обмена", "input": "https://a\r\nhttps://b\r\n", "urls": ["https://a", "https://b"], "skipped": 0},
+  {"why": "пустой текст", "input": "", "urls": [], "skipped": 0},
+  {"why": "параметры с запятыми внутри url не режутся", "input": "https://a/watch?x=1,2&y=3", "urls": ["https://a/watch?x=1,2&y=3"], "skipped": 0},
+
+  {"why": "вставка кучей: две ссылки через пробел", "paste": "https://a https://b", "normalized": "https://a\nhttps://b"},
+  {"why": "вставка кучей: запятая после ссылки отрезается", "paste": "https://a, https://b.", "normalized": "https://a\nhttps://b"},
+  {"why": "вставка кучей: запятые ВНУТРИ url целы", "paste": "https://a?x=1,2 https://b", "normalized": "https://a?x=1,2\nhttps://b"},
+  {"why": "вставка без ссылок остаётся как есть", "paste": "просто текст", "normalized": "просто текст"},
+  {"why": "вставка кучей: CRLF", "paste": "https://a\r\nhttps://b", "normalized": "https://a\nhttps://b"},
+  {"why": "вставка кучей: markdown [текст](url) не оставляет «](»", "paste": "[https://a](https://a)", "normalized": "https://a\nhttps://a"}
+]

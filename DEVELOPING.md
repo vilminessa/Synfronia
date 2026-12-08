@@ -75,6 +75,9 @@ python tools/check_debug.py             # отладочная консоль: �
 python tools/check_push_channel.py      # правила пуша/тегов
 python tools/check_webview_guard.py     # диагностика сирот WebView2
 python tools/check_ui_style.py          # библиотека стилей: util.css из шкал, слои, u-*
+python tools/check_ffmpeg_overlay.py    # ffmpeg-оверлей: жизненный цикл, разметка, Api
+python tools/check_cli.py               # CLI: аргументы download.py и core.py
+python tools/check_bulk_parse.py        # правила массовой вкладки (общий корпус зеркал)
 python tools/build_ui.py --check        # ui.py собран из ui_src/ без расхождений
 node  tools/ui_fonts_probe.js           # вёрстка главного окна (headless Edge)
 node  tools/ui_themes_probe.js          # та же проверка по всем темам

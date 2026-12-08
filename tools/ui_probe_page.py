@@ -53,6 +53,11 @@ STUB = """<script>
                // ответ poll() для кнопки «Скачать»: сценарий задаёт probe.dl
                dlState: {busy: false, status: "", result: null,
                          progress: {mode: "determinate", value: 0}},
+               // ffmpeg-оверлей: сценарий задаёт probe.ffmpeg (как настоящий
+               // poll) и считает старты докачки (probe.ffmpegStarts)
+               ffmpeg: {downloading: false, extracting: false, pct: 0,
+                        ok: true, error: null},
+               ffmpegStarts: 0,
                // массовая: построчные статусы и упавшие ссылки (задаёт сценарий)
                bulk: null, bulkFailed: [],
                // финальные статусы последней массовой (поле bulk_statuses)
@@ -144,7 +149,7 @@ STUB = """<script>
       // как настоящий poll: состояние обхода приходит только пока открыта
       // карточка (снимок процессов Python делает лишь для неё)
       bypass_state: state.settingsOpen ? makeStatus() : null,
-      ffmpeg: {downloading: false, extracting: false, pct: 0, ok: true, error: null},
+      ffmpeg: state.ffmpeg,
       fonts_dl: {downloading: false, pct: 0, error: null}}, uiState(), state.dlState)); },
     synf_settings_state: function (open) { state.settingsOpen = !!open; return ok(); },
     set_dest: function (path) { state.dest = path; return ok(); },
@@ -165,7 +170,7 @@ STUB = """<script>
       // его (иначе fillSettings() на поллу откатил бы переключатель назад)
       settings[key] = value; return ok(); },
     start_download: function () { return ok({}); },
-    start_ffmpeg_download: function () { return ok({}); },
+    start_ffmpeg_download: function () { state.ffmpegStarts++; return ok({}); },
     // обход: одна стратегия и «Прервать» перебора - заглушка формы ответа,
     // сеть в зонде не меряется
     dpi_test_one: function (name) {
@@ -178,9 +183,8 @@ STUB = """<script>
     dpi_cancel: function () { return ok({ok: true}); },
     // как настоящий start_bulk: парсинг теми же правилами, busy и статус [i/N]
     start_bulk: function (cfg) {
-      var lines = String((cfg && cfg.urls) || "").split("\\n")
-        .map(function(s) { return s.trim(); })
-        .filter(function(s) { return s && s.charAt(0) !== "#" && /^https?:\\/\\//i.test(s); });
+      // правила - та же parseBulk из app.js, а не третья копия
+      var lines = parseBulk((cfg && cfg.urls) || "");
       if (!lines.length) return Promise.resolve({error: "empty"});
       state.saved.push(["bulk", lines]);
       state.dlState = {busy: true, status: "[1/" + lines.length + "] " + lines[0],

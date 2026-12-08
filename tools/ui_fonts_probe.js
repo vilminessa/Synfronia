@@ -2729,6 +2729,115 @@ async function waitForPage() {
     console.log(dlBad ? "FAIL: кнопка «Скачать» (см. строки выше)"
                       : "OK: кнопка «Скачать» отработала все состояния");
 
+    // ---- массовая вкладка: правила разбора (общий корпус) ----------------
+    // parseBulk в app.js - зеркало gui._parse_bulk. Случаи лежат одним
+    // списком в tools/bulk_corpus.json: Python-сторону гоняет
+    // check_bulk_parse.py, JS-сторону - здесь; расхождение зеркал падает.
+    console.log("--- массовая: правила ---");
+    let bulkBad = 0;
+    const bulkCorpus = JSON.parse(fs.readFileSync(path.join(__dirname, "bulk_corpus.json"), "utf8"));
+    for (const c of bulkCorpus) {
+      if (c.input !== undefined) {
+        const got = JSON.parse(await evaluate(`JSON.stringify(parseBulk(${JSON.stringify(c.input)}))`));
+        const same = JSON.stringify(got) === JSON.stringify(c.urls);
+        console.log(`  ${same ? "ok  " : "FAIL"} разбор: ${c.why}${same ? "" : ": " + JSON.stringify(got)}`);
+        if (!same) bulkBad++;
+      }
+      if (c.paste !== undefined) {
+        const got = await evaluate(`normalizeBulkPaste(${JSON.stringify(c.paste)})`);
+        const same = got === c.normalized;
+        console.log(`  ${same ? "ok  " : "FAIL"} вставка: ${c.why}${same ? "" : ": " + JSON.stringify(got)}`);
+        if (!same) bulkBad++;
+      }
+    }
+    bad += bulkBad;
+    console.log(bulkBad ? "FAIL: правила массовой (см. строки выше)"
+                        : "OK: правила массовой совпали с корпусом");
+
+    // ---- ffmpeg-оверлей: полный жизненный цикл (issue #2) ----------------
+    // Нет ffmpeg -> оверлей; докачка/распаковка -> успех -> оверлей обязан
+    // ИСЧЕЗНУТЬ (display:none), а не остаться прозрачным слоем поверх окна;
+    // сбой -> кнопка «Загрузить FFmpeg» заново. Состояние приходит тем же
+    // poll(), что и в приложении (window.__probe.ffmpeg).
+    console.log("--- ffmpeg-оверлей ---");
+    let ffBad = 0;
+    const ffCheck = (name, cond, detail) => {
+      console.log(`  ${cond ? "ok  " : "FAIL"} ${name}${detail !== undefined ? ": " + detail : ""}`);
+      if (!cond) ffBad++;
+    };
+    const FF_SET = (st) => `(function () { window.__probe.ffmpeg = ${JSON.stringify(st)}; return true; })()`;
+    const FF_READ = `(function () {
+      var ov = document.getElementById("ffmpeg-overlay");
+      var dl = document.getElementById("ffmpeg-dl");
+      var prog = document.getElementById("ffmpeg-progress");
+      var retry = document.getElementById("ffmpeg-retry");
+      var status = document.getElementById("ffmpeg-status");
+      var warn = document.getElementById("warn");
+      var hit = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      return {
+        hidden: ov.classList.contains("ffmpeg-hidden"),
+        display: getComputedStyle(ov).display,
+        intercepts: !!(hit && ov.contains(hit)),
+        dlHidden: dl.classList.contains("ffmpeg-hidden"),
+        progHidden: prog.classList.contains("ffmpeg-hidden"),
+        extracting: document.getElementById("ffmpeg-ring").classList.contains("ffmpeg-extracting"),
+        retryShown: getComputedStyle(retry).display !== "none",
+        status: status.textContent,
+        warnShown: getComputedStyle(warn).display !== "none",
+        pct: document.getElementById("ffmpeg-percent").textContent,
+        starts: window.__probe.ffmpegStarts
+      };
+    })()`;
+    const ffRead = async () => await evaluate(FF_READ);
+    // tick() будит пинг (тот же push-канал, что у Python) - секундный
+    // heartbeat не ждём; успеху нужен ещё setTimeout(500) на закрытие.
+    const ffStep = async (st, wait) => {
+      await evaluate(FF_SET(st));
+      await evaluate("window.__synfPing(); true");
+      await sleep(wait || 150);
+      return await ffRead();
+    };
+    // как init при отсутствии ffmpeg: оверлей показан, плашка «нет ffmpeg»
+    await evaluate(`(function () {
+      document.getElementById("ffmpeg-overlay").classList.remove("ffmpeg-hidden");
+      document.getElementById("warn").style.display = "block";
+      return true;
+    })()`);
+    let ff = await ffRead();
+    ffCheck("нет ffmpeg: оверлей показан и перекрывает окно", !ff.hidden && ff.intercepts);
+    ffCheck("нет ffmpeg: кнопка докачки видна, прогресс и повтор скрыты",
+            !ff.dlHidden && ff.progHidden && !ff.retryShown);
+    // клик по кнопке - единственный старт; второй клик во время докачки глушится
+    await evaluate('document.getElementById("ffmpeg-dl").click(); true');
+    await evaluate('document.getElementById("ffmpeg-dl").click(); true');
+    ff = await ffStep({downloading: true, extracting: false, pct: 42, ok: false, error: null});
+    ffCheck("докачка: один старт на два клика", ff.starts === 1, ff.starts);
+    ffCheck("докачка: кольцо и процент 42%", !ff.progHidden && ff.pct === "42%", ff.pct);
+    ffCheck("докачка: кнопка спрятана, статус с процентом", ff.dlHidden && ff.status.indexOf("42") >= 0, ff.status);
+    ff = await ffStep({downloading: false, extracting: true, pct: 42, ok: false, error: null});
+    ffCheck("распаковка: кольцо крутится, процент «…»", ff.extracting && ff.pct === "…", ff.pct);
+    ff = await ffStep({downloading: false, extracting: false, pct: 100, ok: true, error: null}, 750);
+    ffCheck("успех: оверлей исчез (display:none), а не остался слоем",
+            ff.hidden && ff.display === "none" && !ff.intercepts, ff.display);
+    ffCheck("успех: плашка «нет ffmpeg» тоже убрана", !ff.warnShown);
+    // сбой: оверлей остаётся (человек должен повторить), появляется кнопка.
+    // Оверлей показываем снова - как при старте без ffmpeg (после успеха он
+    // уже скрыт, и в жизни вторая докачка не начинается).
+    await evaluate('document.getElementById("ffmpeg-overlay").classList.remove("ffmpeg-hidden"); true');
+    await evaluate('document.getElementById("ffmpeg-dl").click(); true');
+    ff = await ffStep({downloading: true, extracting: false, pct: 7, ok: false, error: null});
+    ff = await ffStep({downloading: false, extracting: false, pct: 0, ok: false, error: "Нет сети"});
+    ffCheck("сбой: кнопка повтора видна, текст ошибки на месте",
+            ff.retryShown && ff.status === "Нет сети" && !ff.hidden, ff.status);
+    // повтор: кнопка снова запускает докачку
+    await evaluate('document.getElementById("ffmpeg-retry").click(); true');
+    ff = await ffStep({downloading: true, extracting: false, pct: 1, ok: false, error: null});
+    ffCheck("повтор: докачка перезапущена", ff.starts === 3, ff.starts);
+    ff = await ffStep({downloading: false, extracting: false, pct: 100, ok: true, error: null}, 750);
+    ffCheck("повтор: успех снова закрывает оверлей", ff.hidden && ff.display === "none" && !ff.intercepts);
+    bad += ffBad;
+    console.log(ffBad ? "FAIL: ffmpeg-оверлей (см. строки выше)" : "OK: ffmpeg-оверлей прошёл все состояния");
+
     if (errors.length) { console.error("ошибки страницы:", errors); bad++; }
     code = bad ? 1 : 0;
   } catch (e) {
