@@ -1281,6 +1281,7 @@ def _ensure_settings(html: str) -> str:
     позже обычной заменой, поэтому тема не может перекрыть оверлей.
     """
     anchors = ("</body>", "</html>")
+    added_settings = False
     for placeholder, chunk in (
         ("__SETTINGS_HTML__", _ui.SETTINGS_HTML),
         ("__SETTINGS_JS__", f"<script>{_ui.SETTINGS_JS}</script>"),
@@ -1294,6 +1295,25 @@ def _ensure_settings(html: str) -> str:
                 break
         else:
             html += chunk
+        if placeholder == "__SETTINGS_JS__":
+            added_settings = True
+    if added_settings:
+        # Alpine стартует микрозадачей сразу после своего тега, а регистрация
+        # Alpine.data("settingsPanel") и mount-block/mount-card живёт в
+        # обработчике alpine:init из settings.js. Дописав settings.js в конец
+        # body сами, обязаны поставить Alpine ПОСЛЕ него - иначе у entry-темы
+        # без __SETTINGS_JS__ карточка остаётся с неизвестным x-data. Прежний
+        # токен (шаблон мог нести __ALPINE__ раньше) переносим в конец, чтобы
+        # в странице он остался ровно один раз.
+        html = html.replace("<script>__ALPINE__</script>", "")
+        html = html.replace("__ALPINE__", "")
+        for anchor in anchors:
+            pos = html.lower().rfind(anchor)
+            if pos != -1:
+                html = html[:pos] + "<script>__ALPINE__</script>\n" + html[pos:]
+                break
+        else:
+            html += "<script>__ALPINE__</script>"
     if "__SETTINGS_CSS__" not in html:
         html = html.replace("</head>", f"<style>{_ui.SETTINGS_CSS}</style></head>", 1)
     return html

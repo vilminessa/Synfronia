@@ -14,5 +14,7 @@
   {"why": "вставка кучей: запятые ВНУТРИ url целы", "paste": "https://a?x=1,2 https://b", "normalized": "https://a?x=1,2\nhttps://b"},
   {"why": "вставка без ссылок остаётся как есть", "paste": "просто текст", "normalized": "просто текст"},
   {"why": "вставка кучей: CRLF", "paste": "https://a\r\nhttps://b", "normalized": "https://a\nhttps://b"},
-  {"why": "вставка кучей: markdown [текст](url) не оставляет «](»", "paste": "[https://a](https://a)", "normalized": "https://a\nhttps://a"}
+  {"why": "вставка кучей: markdown [текст](url) не оставляет «](»", "paste": "[https://a](https://a)", "normalized": "https://a\nhttps://a"},
+  {"why": "вставка кучей: пробел/запятая/; - разделители, запятая ВНУТРИ url цела", "paste": "https://a.com/x https://b.com/y, https://c.com/z?a=1,2;https://d.com/w.", "normalized": "https://a.com/x\nhttps://b.com/y\nhttps://c.com/z?a=1,2\nhttps://d.com/w"},
+  {"why": "вставка кучей: ; между ссылками", "paste": "https://a;https://b", "normalized": "https://a\nhttps://b"}
 ]

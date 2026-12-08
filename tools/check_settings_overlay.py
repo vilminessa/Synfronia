@@ -22,6 +22,7 @@ r"""Проверка карточки настроек (оверлея) без �
 Запуск:  python tools/check_settings_overlay.py
 """
 
+import base64
 import inspect
 import json
 import os
@@ -76,6 +77,26 @@ def settings_css_in(page: str) -> bool:
     return "backdrop-filter: blur(10px)" in page and ".settings-card" in page
 
 
+def script_order(page: str) -> dict[str, int]:
+    """Позиции опорных скриптов в готовой странице (для проверки порядка)."""
+    return {
+        "common": page.find(ui.COMMON_JS.split("__THEMES__")[0]),
+        "Motion": page.find(ui.MOTION_JS),
+        "app.js": page.find(ui.APP_JS),
+        "settings.js": page.find(ui.SETTINGS_JS.split("__SETTINGS_SCHEMA__")[0]),
+        "Alpine": page.find(ui.ALPINE_JS),
+    }
+
+
+def order_ok(page: str) -> tuple[bool, str]:
+    """Полный порядок common -> motion -> app -> settings -> alpine и один Alpine."""
+    order = script_order(page)
+    good = (all(p >= 0 for p in order.values())
+            and list(order.values()) == sorted(order.values())
+            and page.count(ui.ALPINE_JS) == 1)
+    return good, f"{order}, Alpine x{page.count(ui.ALPINE_JS)}"
+
+
 def main() -> int:
     i18n.load_languages()
     themes.load_themes()
@@ -118,14 +139,27 @@ def main() -> int:
             ok("__THEME_CSS__" not in out, f"{key}: CSS темы подставлен")
     # тема со своим entry: разметка карточки не меняется, стиль темы остаётся
     saved = dict(themes._LOADED_THEMES)
-    entry_dir = ROOT / "themes_test_entry"
+    # фикстура - во временном корне чека, а не в репозитории: её уборка
+    # гарантирована даже при сбое (корень удаляется в __main__), а мусор
+    # никогда не окажется рядом с исходниками
+    entry_dir = _iso / "themes_test_entry"
     try:
         themes._LOADED_THEMES["__test_entry__"] = {
             "label": "Тест", "bg": "#101010", "text": "#eeeeee",
             "css": "body{background:#101010}", "entry": "index.html",
             "_entry_folder": entry_dir,
+            # как у настоящей темы после _resolve_theme: слоты и ассеты ищутся
+            # в папке entry
+            "_slot_folders": [entry_dir],
         }
         (entry_dir / "slots").mkdir(parents=True, exist_ok=True)
+        logo = entry_dir / "logo.svg"
+        logo.write_text('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>',
+                        encoding="utf-8")
+        (entry_dir / "slots" / "head.html").write_text(
+            '<div id="slot-head">шапка из слота</div>', encoding="utf-8")
+        (entry_dir / "slots" / "empty.html").write_text(
+            '<span id="slot-empty">пустой слот наполнен</span>', encoding="utf-8")
         # свой entry по контракту несёт общие плейсхолдеры приложения, но может
         # не знать про карточку настроек - её дописывает _ensure_settings
         (entry_dir / "index.html").write_text(
@@ -134,6 +168,11 @@ def main() -> int:
             "<style id=\"theme-style\">__THEME_CSS__</style>"
             "<style>__APP_CSS__</style><style>__MAIN_CSS__</style></head>"
             "<body><p>тема подменила окно</p>"
+            "<img id=\"logo\" src=\"{{asset:logo.svg}}\">"
+            "<img id=\"no-logo\" src=\"{{asset:no-such.png}}\">"
+            "<!-- SLOT:head --><p>старая шапка</p><!-- /SLOT:head -->"
+            "<!-- SLOT:empty --><!-- /SLOT:empty -->"
+            "<footer data-ver=\"__APP_VERSION__\"></footer>"
             "<script>__COMMONJS__</script><script>__APPJS__</script>"
             "<script>__I18N__</script><script>__THEMES__</script></body></html>",
             encoding="utf-8")
@@ -148,6 +187,46 @@ def main() -> int:
         ok('id="settings-overlay"' in out and "synfSettingsState" in out
            and settings_css_in(out),
            "карточка, стиль и скрипт дописаны к чужому entry (_ensure_settings)")
+        # ассеты, слоты, порядок скриптов и версия: entry получает их от
+        # build_page так же, как базовая страница
+        expected_uri = "data:image/svg+xml;base64," + base64.b64encode(
+            logo.read_bytes()).decode("ascii")
+        ok(f'src="{expected_uri}"' in out,
+           "{{asset:...}} встроен как data:URI", expected_uri[:48])
+        ok('src="{{asset:no-such.png}}"' in out,
+           "отсутствующий ассет оставляет плейсхолдер как есть")
+        ok('id="slot-head"' in out and "старая шапка" not in out,
+           "секция SLOT:head заменена файлом slots/head.html")
+        ok('id="slot-empty"' in out, "пустая секция SLOT тоже заменяется")
+        # порядок: Motion обязан идти до app.js (app.js зовёт Motion на старте).
+        pos = {"Motion": out.find(ui.MOTION_JS), "app.js": out.find(ui.APP_JS)}
+        ok(0 <= pos["Motion"] < pos["app.js"],
+           "Motion подключён раньше app.js", str(pos))
+        ver = themes.BUILD_LABEL or "unreleased"
+        ok(f'data-ver="{ver}"' in out and "__APP_VERSION__" not in out,
+           "__APP_VERSION__ подставлен", ver)
+        # первый вариант не несёт ни __SETTINGS_JS__, ни __ALPINE__: скрипт
+        # карточки и Alpine дописывает _ensure_settings. Alpine стартует
+        # микрозадачей сразу после своего тега, а alpine:init (регистрация
+        # Alpine.data("settingsPanel")) живёт в settings.js - поэтому Alpine
+        # обязан идти ПОСЛЕ него и ровно один раз.
+        good, detail = order_ok(out)
+        ok(good, "порядок скриптов entry без __SETTINGS_JS__: "
+                 "common -> motion -> app -> settings -> alpine", detail)
+        # второй вариант entry: сам несёт __SETTINGS_JS__ - тогда работают
+        # обе вставки vendor и проверяется полный порядок
+        # common -> motion -> app -> settings -> alpine. Alpine стартует
+        # микрозадачей сразу после своего тега, поэтому обработчики
+        # alpine:init (common.js, settings.js) обязаны быть раньше.
+        (entry_dir / "index.html").write_text(
+            "<!DOCTYPE html><html><head><title>t</title></head><body>"
+            "<script>__COMMONJS__</script><script>__APPJS__</script>"
+            "<script>__SETTINGS_JS__</script></body></html>",
+            encoding="utf-8")
+        out2 = build_page("__test_entry__")
+        good, detail = order_ok(out2)
+        ok(good, "порядок скриптов entry: common -> motion -> app -> settings -> alpine",
+           detail)
     finally:
         themes._LOADED_THEMES = saved
         shutil.rmtree(entry_dir, ignore_errors=True)
@@ -259,6 +338,11 @@ def main() -> int:
             self.events.closed.fire()
 
     real_create, real_start = gui.webview.create_window, gui.webview.start
+    # gui.main() на старте убивает осиротевшие webview-процессы (taskkill
+    # msedgewebview2.exe): в чеке это недопустимо - подменяем на no-op, как
+    # и создание окна с запуском webview
+    real_kill = gui.kill_orphan_webviews
+    killed: list[int] = []
 
     def fake_create(title, html=None, js_api=None, **kw):
         win = _Win(title)
@@ -271,7 +355,10 @@ def main() -> int:
     try:
         gui.webview.create_window = fake_create
         gui.webview.start = lambda *a, **k: None
+        gui.kill_orphan_webviews = lambda *a, **k: killed.append(1)
         gui.main()
+        ok(killed == [1], "gui.main() убирает сирот через подмену, а не taskkill",
+           str(killed))
         ok(len(created) == 1, "main() создаёт одно окно", str(len(created)))
         main_win = created[0]
         ok(isinstance(main_win.js_api, gui.Api), "у окна свой Api")
@@ -283,6 +370,7 @@ def main() -> int:
         ok(not hasattr(api2, "open_settings"), "открыть настройки можно только кнопкой")
     finally:
         gui.webview.create_window, gui.webview.start = real_create, real_start
+        gui.kill_orphan_webviews = real_kill
 
     # 5. папка загрузки - не настройка
     section("5. папка загрузки живёт до конца сеанса")

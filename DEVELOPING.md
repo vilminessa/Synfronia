@@ -77,6 +77,7 @@ python tools/check_webview_guard.py     # диагностика сирот WebV
 python tools/check_ui_style.py          # библиотека стилей: util.css из шкал, слои, u-*
 python tools/check_ffmpeg_overlay.py    # ffmpeg-оверлей: жизненный цикл, разметка, Api
 python tools/check_cli.py               # CLI: аргументы download.py и core.py
+python tools/check_downloader.py        # downloader.py: суффикс качества, опции, итоговые файлы
 python tools/check_bulk_parse.py        # правила массовой вкладки (общий корпус зеркал)
 python tools/build_ui.py --check        # ui.py собран из ui_src/ без расхождений
 node  tools/ui_fonts_probe.js           # вёрстка главного окна (headless Edge)

@@ -49,7 +49,13 @@ STUB = """<script>
 (function () {
   var FONTS = {families: ["JetBrains Mono"], mono: ["JetBrains Mono"],
                count: 3, folder: "C:\\\\Synfronia\\\\fonts"};
-  var state = {lang: "%(lang)s", css: "", fontsRev: 0, dl: null,
+  var state = {lang: %(lang)s, css: "", fontsRev: 0, dl: null,
+               // как get_initial/poll настоящего Api: список кодировщиков общий
+               // для обоих ответов (сценарий может подменить probe.transcoders)
+               transcoders: ["libx265", "nvenc"],
+               // счётчики запусков: зонд горячих клавиш проверяет, что
+               // Enter/Ctrl+Enter реально дошли до API, а не только сняли фокус
+               downloadStarts: 0, bulkStarts: 0, lastDownload: null,
                // ответ poll() для кнопки «Скачать»: сценарий задаёт probe.dl
                dlState: {busy: false, status: "", result: null,
                          progress: {mode: "determinate", value: 0}},
@@ -139,13 +145,16 @@ STUB = """<script>
   }
   window.pywebview = {api: {
     get_initial: function () { return Promise.resolve({settings: settings, ffmpeg: true,
-      default_dir: settings.dest, transcoders: ["libx265", "nvenc"], fonts: FONTS,
+      default_dir: settings.dest, transcoders: state.transcoders, fonts: FONTS,
       bypasses: state.bypasses, bypass_active: state.bypassActive,
       settings_open: state.settingsOpen}); },
     poll: function () { return Promise.resolve(Object.assign({
       logs: state.logs, log_cursor: state.logs.length,
       bulk: state.bulk, bulk_failed: state.bulkFailed,
       bulk_statuses: state.bulkStatuses,
+      // как настоящий poll: список кодировщиков и ход перебора стратегий
+      // (вне цикла - null) приходят тем же ответом, что и в приложении
+      transcoders: state.transcoders, dpi_progress: null,
       // как настоящий poll: состояние обхода приходит только пока открыта
       // карточка (снимок процессов Python делает лишь для неё)
       bypass_state: state.settingsOpen ? makeStatus() : null,
@@ -169,7 +178,11 @@ STUB = """<script>
       // как в приложении: значение сохраняется, и следующий poll() покажет
       // его (иначе fillSettings() на поллу откатил бы переключатель назад)
       settings[key] = value; return ok(); },
-    start_download: function () { return ok({}); },
+    start_download: function (cfg) {
+      state.downloadStarts++;
+      state.lastDownload = cfg;
+      return ok({});
+    },
     start_ffmpeg_download: function () { state.ffmpegStarts++; return ok({}); },
     // обход: одна стратегия и «Прервать» перебора - заглушка формы ответа,
     // сеть в зонде не меряется
@@ -183,6 +196,7 @@ STUB = """<script>
     dpi_cancel: function () { return ok({ok: true}); },
     // как настоящий start_bulk: парсинг теми же правилами, busy и статус [i/N]
     start_bulk: function (cfg) {
+      state.bulkStarts++;
       // правила - та же parseBulk из app.js, а не третья копия
       var lines = parseBulk((cfg && cfg.urls) || "");
       if (!lines.length) return Promise.resolve({error: "empty"});
@@ -380,7 +394,8 @@ def build_page_with_stub(theme: str = "scarred_mind", lang: str = "ru",
     idx = out.find(marker)
     if idx < 0:
         raise SystemExit("не найден <script> для вставки стаба")
-    stub = STUB % {"lang": lang, "settings_open": "true" if settings_open else "false"}
+    stub = STUB % {"lang": json.dumps(lang),
+                   "settings_open": "true" if settings_open else "false"}
     stub = stub.replace("__SETTINGS__", stub_settings(lang, theme))
     return out[:idx] + stub + out[idx:]
 
@@ -423,7 +438,6 @@ def main(argv: list[str]) -> int:
     print(f"{out} (карточка настроек={'открыта' if settings_open else 'закрыта'}, "
           f"тема={theme}, язык={lang}, состояние={state or '-'})")
     return 0
-
 
 
 if __name__ == "__main__":

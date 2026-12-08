@@ -1327,20 +1327,39 @@ async function waitForPage() {
       }
       return {anim: anim, peak: peak, ok: anim.indexOf("navDust") >= 0 && peak > 0.05};
     };
+    // Блик бежит по background-position с периодом .9s (navShimmer), поэтому
+    // одиночный второй замер через фиксированную паузу под нагрузкой может
+    // попасть в ту же фазу анимации и дать ложный FAIL при живом блике.
+    // Ждём изменения с границей: пока pos не изменился и попыток меньше
+    // SHIMMER_TRIES - замеряем снова с шагом SHIMMER_STEP. Проверка проходит,
+    // если позиция сменилась хоть раз, и падает, только если не сменилась за
+    // все попытки (блик реально стоит, а не «не попали в фазу»).
+    const SHIMMER_TRIES = 6;
+    const SHIMMER_STEP = 150;
+    const shimmerMoved = async (sel, first) => {
+      if (!first) return false;
+      let prev = first.pos;
+      for (let i = 0; i < SHIMMER_TRIES; i++) {
+        await sleep(SHIMMER_STEP);
+        const next = await measure(`return hover(${JSON.stringify(sel)});`);
+        if (next && next.pos !== prev) return true;
+        prev = next ? next.pos : prev;
+      }
+      return false;
+    };
     // 1) неактивный раздел слева: контраст, блик, пыль
     const dlInactive = await evaluate(
       '!document.getElementById("nav-dl").classList.contains("active")');
     if (!dlInactive) fail("nav-dl активен - проверка не о том элементе");
     await measure('reveal("#nav-dl"); return true;');
     const navBox = await measure('return box("#nav-dl");');
-    let navHover1 = null, navHover2 = null, navDust = null;
+    let navHover1 = null, navMoved = false, navDust = null;
     if (navBox) {
       await mouseMove(navBox.cx, navBox.cy);
       await sleep(300);                       // переход .15s успевает закончиться
       navHover1 = await measure('return hover("#nav-dl");');
       navDust = await dustAlive("#nav-dl");
-      await sleep(250);
-      navHover2 = await measure('return hover("#nav-dl");');
+      navMoved = await shimmerMoved("#nav-dl", navHover1);
     } else {
       fail("кнопка nav-dl не найдена");
     }
@@ -1369,14 +1388,13 @@ async function waitForPage() {
     await sleep(300);
     await measure('reveal("#ftp-mode button:not(.on)"); return true;');
     const modeBox = await measure('return box("#ftp-mode button:not(.on)");');
-    let modeHover1 = null, modeHover2 = null, modeDust = null;
+    let modeHover1 = null, modeMoved = false, modeDust = null;
     if (modeBox) {
       await mouseMove(modeBox.cx, modeBox.cy);
       await sleep(300);
       modeHover1 = await measure('return hover("#ftp-mode button:not(.on)");');
       modeDust = await dustAlive("#ftp-mode button:not(.on)");
-      await sleep(250);
-      modeHover2 = await measure('return hover("#ftp-mode button:not(.on)");');
+      modeMoved = await shimmerMoved("#ftp-mode button:not(.on)", modeHover1);
     } else {
       fail("кнопка режима выгрузки не найдена");
     }
@@ -1404,7 +1422,7 @@ async function waitForPage() {
       ["раздел: текст = --text", navHover1 && navHover1.isText],
       ["раздел: край = --widget", navHover1 && navHover1.isWidgetBorder],
       ["раздел: блик запущен", navHover1 && navHover1.shimmer],
-      ["раздел: блик движется", navHover1 && navHover2 && navHover1.pos !== navHover2.pos],
+      ["раздел: блик движется", navHover1 && navMoved],
       ["раздел: пыль вылетает", navDust && navDust.ok],
       ["выбранный раздел: фон остаётся --accent", navActive && navActive.isAccentBg],
       ["режим выгрузки: контраст >= 4.5", modeHover1 && modeHover1.ratio >= 4.5],
@@ -1412,7 +1430,7 @@ async function waitForPage() {
       ["режим выгрузки: фон ховера = --bg", modeHover1 && modeHover1.isBg],
       ["режим выгрузки: край = --accent", modeHover1 && modeHover1.isAccentBorder],
       ["режим выгрузки: блик запущен", modeHover1 && modeHover1.shimmer],
-      ["режим выгрузки: блик движется", modeHover1 && modeHover2 && modeHover1.pos !== modeHover2.pos],
+      ["режим выгрузки: блик движется", modeHover1 && modeMoved],
       ["режим выгрузки: пыль вылетает", modeDust && modeDust.ok],
       ["выбранный режим: фон остаётся --accent", modeOn && modeOn.isAccentBg],
     ];
@@ -1424,7 +1442,7 @@ async function waitForPage() {
       `цвет=${navHover1 && navHover1.color} фон=${navHover1 && navHover1.bg} ` +
       `active=${navHover1 && navHover1.active} ` +
       `фон=bg:${navHover1 && navHover1.isBg} блик=${navHover1 && navHover1.shimmer}/` +
-      `${navHover1 && navHover2 && navHover1.pos !== navHover2.pos} пыль=` +
+      `${navMoved} пыль=` +
       `${navDust && navDust.ok}(пик ${navDust && navDust.peak}) активный=accent:` +
       `${navActive && navActive.isAccentBg} | режим ratio=${modeHover1 && modeHover1.ratio} ` +
       `цвет=${modeHover1 && modeHover1.color} фон=${modeHover1 && modeHover1.bg} ` +
@@ -2050,15 +2068,8 @@ async function waitForPage() {
     if (i18nBad.length) {
       fail("i18n: " + i18nBad.join(", "));
     }
-    // unit: куча ссылок через пробел/запятую/; -> по строкам, запятая
-    // и точка с запятой ВНУТРИ url не рвут ссылку
-    const pasteNorm = await evaluate(`JSON.stringify(normalizeBulkPaste(
-      "https://a.com/x https://b.com/y, https://c.com/z?a=1,2;https://d.com/w.").split("\\n"))`);
-    const pl = JSON.parse(pasteNorm);
-    if (!(pl.length === 4 && pl[1] === "https://b.com/y" &&
-          pl[2] === "https://c.com/z?a=1,2" && pl[3] === "https://d.com/w")) {
-      fail("normalizeBulkPaste разобрал неверно: " + pasteNorm);
-    }
+    // unit: куча ссылок через пробел/запятую/; разбирается корпусом
+    // tools/bulk_corpus.json (кейсы с "paste") - отдельного инлайн-дубля нет
     // swap: старт массовой прячет textarea и строит список строк
     await evaluate(`(function () {
       switchTab("batch");
@@ -2205,7 +2216,7 @@ async function waitForPage() {
       box.value = ""; box.dispatchEvent(new Event("input"));
       return true;
     })()`);
-    console.log(`  вставка/статусы: paste=${pl.length} строк, swap=${swap.rows} строк, ` +
+    console.log(`  вставка/статусы: swap=${swap.rows} строк, ` +
       `итог: список=${afterBulk.viewShown} цвета=${afterBulk.colors.map(c => c.indexOf("is-fail") >= 0 ? "f" : c.indexOf("is-ok") >= 0 ? "o" : "-").join("")} ` +
       `кнопка-неудач=${afterBulk.btnShown} возврат: ${backToBox.viewHidden}`);
 
@@ -2729,6 +2740,174 @@ async function waitForPage() {
     console.log(dlBad ? "FAIL: кнопка «Скачать» (см. строки выше)"
                       : "OK: кнопка «Скачать» отработала все состояния");
 
+    // ---- горячие клавиши запуска -----------------------------------------
+    // Enter в полях ссылок главного окна и Ctrl+Enter в массовой - это тот же
+    // клик по «Скачать», поэтому проверяем по счётчикам стаба: старт ушёл в
+    // API. Обычный Enter в массовой стартовать не должен - он переносит строку.
+    console.log("--- горячие клавиши ---");
+    // карточка настроек перекрывает главное окно (остальное inert) - закрываем
+    await evaluate(`(function () {
+      var ov = document.getElementById("settings-overlay");
+      if (!ov.hidden) {
+        ov.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+      }
+      return true;
+    })()`);
+    await sleep(300);
+    // стартовая точка: кнопка «Скачать» в покое, счётчики стаба обнулены
+    await evaluate(`(function () {
+      window.__probe.dlState = {busy: false, status: "", result: null,
+                                progress: {mode: "determinate", value: 0}};
+      window.__probe.downloadStarts = 0;
+      window.__probe.bulkStarts = 0;
+      window.__probe.lastDownload = null;
+      return true;
+    })()`);
+    await sleep(450);   // два тика poll: состояние покоя применено
+    // клавиша как её видит обработчик app.js (keydown с cancelable: иначе
+    // preventDefault не отметить); возвращаем, был ли отменён default
+    const pressEnter = (id, ctrl) => evaluate(`(function () {
+      var el = document.getElementById(${JSON.stringify(id)});
+      var ev = new KeyboardEvent("keydown", {key: "Enter", code: "Enter",
+        ctrlKey: ${ctrl ? "true" : "false"}, bubbles: true, cancelable: true});
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()`);
+
+    // Enter в поле видео: старт обычной загрузки
+    await evaluate(`(function () {
+      switchTab("video");
+      document.getElementById("url-video").value = "https://youtu.be/hot-video";
+      return true;
+    })()`);
+    await pressEnter("url-video", false);
+    await sleep(150);
+    const hotVideo = await evaluate(`(function () {
+      return {starts: window.__probe.downloadStarts, last: window.__probe.lastDownload};
+    })()`);
+
+    // Enter в поле плейлиста: старт в режиме плейлиста
+    await evaluate(`(function () {
+      switchTab("playlist");
+      document.getElementById("url-playlist").value = "https://youtu.be/list?list=PL1";
+      return true;
+    })()`);
+    await pressEnter("url-playlist", false);
+    await sleep(150);
+    const hotList = await evaluate(`(function () {
+      return {starts: window.__probe.downloadStarts, last: window.__probe.lastDownload};
+    })()`);
+
+    // пустое поле + Enter: старта нет, статус объясняет почему. Статус
+    // читаем в том же тике - следующий poll перезапишет его значением стаба
+    const hotEmpty = await evaluate(`(function () {
+      switchTab("video");
+      var el = document.getElementById("url-video");
+      el.value = "";
+      var st = document.getElementById("status");
+      st.textContent = "";
+      var before = window.__probe.downloadStarts;
+      el.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+      return {before: before, starts: window.__probe.downloadStarts, status: st.textContent,
+              want: t("status.enter.video")};
+    })()`);
+
+    // массовая: обычный Enter - перенос строки, Ctrl+Enter - старт
+    await evaluate(`(function () {
+      switchTab("batch");
+      var box = document.getElementById("url-batch");
+      box.value = "https://youtu.be/hot-a\\nhttps://youtu.be/hot-b";
+      box.dispatchEvent(new Event("input"));
+      box.focus();
+      return true;
+    })()`);
+    const hotPlain = await evaluate(`(function () {
+      var box = document.getElementById("url-batch");
+      var before = box.value;
+      var ev = new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true});
+      box.dispatchEvent(ev);
+      return {prevented: ev.defaultPrevented, starts: window.__probe.bulkStarts,
+              same: box.value === before};
+    })()`);    // настоящая клавиша (CDP): обычный Enter в textarea обязан вставить строку
+    const linesBefore = await evaluate('document.getElementById("url-batch").value.split("\\n").length');
+    await send("Input.dispatchKeyEvent", {type: "keyDown", key: "Enter", code: "Enter",
+      windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r"});
+    await send("Input.dispatchKeyEvent", {type: "keyUp", key: "Enter", code: "Enter",
+      windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13});
+    await sleep(100);
+    const hotNewline = await evaluate(`(function () {
+      return {lines: document.getElementById("url-batch").value.split("\\n").length,
+              starts: window.__probe.bulkStarts};
+    })()`);
+    // Ctrl+Enter: старт массовой, default отменён
+    const hotCtrl = await pressEnter("url-batch", true);
+    await sleep(450);   // ответ стаба + тик poll: список строк появляется
+    const hotBulk = await evaluate(`(function () {
+      return {starts: window.__probe.bulkStarts,
+              view: !document.getElementById("bulk-view").hidden};
+    })()`);
+    // уборка: список закрыт, стаб в покое - дальше идут другие разделы
+    await evaluate(`(function () {
+      document.getElementById("batch-clear").click();
+      window.__probe.bulk = null;
+      window.__probe.bulkFailed = [];
+      window.__probe.bulkStatuses = [];
+      window.__probe.dlState = {busy: false, status: "", result: null,
+                                progress: {mode: "determinate", value: 0}};
+      return true;
+    })()`);
+    await sleep(450);
+    // пустой список + Ctrl+Enter: старта нет, статус объясняет почему
+    const hotEmptyBulk = await evaluate(`(function () {
+      switchTab("batch");
+      var box = document.getElementById("url-batch");
+      box.value = ""; box.dispatchEvent(new Event("input"));
+      var st = document.getElementById("status");
+      st.textContent = "";
+      var before = window.__probe.bulkStarts;
+      box.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", ctrlKey: true,
+        bubbles: true, cancelable: true}));
+      return {before: before, starts: window.__probe.bulkStarts, status: st.textContent,
+              want: t("status.enter.bulk")};
+    })()`);
+
+    const hotChecks = [
+      ["Enter в поле видео запускает загрузку",
+        hotVideo.starts === 1 && !!hotVideo.last &&
+        hotVideo.last.url === "https://youtu.be/hot-video" && hotVideo.last.playlist === false],
+      ["Enter в поле плейлиста запускает загрузку плейлиста",
+        hotList.starts === hotVideo.starts + 1 && !!hotList.last &&
+        hotList.last.playlist === true && hotList.last.url === "https://youtu.be/list?list=PL1"],
+      ["пустое поле + Enter: старта нет, статус подсказывает",
+        hotEmpty.starts === hotEmpty.before && hotEmpty.status.length > 0 &&
+        hotEmpty.status === hotEmpty.want],
+      ["обычный Enter в массовой не стартует (перенос строки)",
+        hotPlain.prevented === false && hotPlain.starts === 0 && hotPlain.same &&
+        hotNewline.lines === linesBefore + 1 && hotNewline.starts === 0],
+      ["Ctrl+Enter в массовой стартует массовую",
+        hotCtrl === true && hotBulk.starts === hotPlain.starts + 1 && hotBulk.view === true],
+      ["пустой список + Ctrl+Enter: старта нет, статус подсказывает",
+        hotEmptyBulk.starts === hotEmptyBulk.before && hotEmptyBulk.status.length > 0 &&
+        hotEmptyBulk.status === hotEmptyBulk.want],
+    ];
+    hotChecks.forEach(([name, okFlag]) => { if (!okFlag) fail(name); });
+    console.log(`  видео: стартов=${hotVideo.starts} url=${hotVideo.last && hotVideo.last.url}` +
+      ` | плейлист: стартов=${hotList.starts} playlist=${hotList.last && hotList.last.playlist}` +
+      ` | пусто: стартов=${hotEmpty.starts} статус="${hotEmpty.status}"` +
+      ` | массовая: Enter стартов=${hotPlain.starts} prevented=${hotPlain.prevented}` +
+      ` строк ${linesBefore}->${hotNewline.lines} Ctrl+Enter стартов=${hotBulk.starts}` +
+      ` prevented=${hotCtrl} список=${hotBulk.view}` +
+      ` | пусто: стартов=${hotEmptyBulk.starts} статус="${hotEmptyBulk.status}"`);
+    // главное окно обратно в исходный вид
+    await evaluate(`(function () {
+      var box = document.getElementById("url-batch");
+      box.value = ""; box.dispatchEvent(new Event("input"));
+      document.getElementById("url-video").value = "";
+      document.getElementById("url-playlist").value = "";
+      switchTab("video");
+      return true;
+    })()`);
+
     // ---- массовая вкладка: правила разбора (общий корпус) ----------------
     // parseBulk в app.js - зеркало gui._parse_bulk. Случаи лежат одним
     // списком в tools/bulk_corpus.json: Python-сторону гоняет
@@ -2760,11 +2939,10 @@ async function waitForPage() {
     // сбой -> кнопка «Загрузить FFmpeg» заново. Состояние приходит тем же
     // poll(), что и в приложении (window.__probe.ffmpeg).
     console.log("--- ffmpeg-оверлей ---");
-    let ffBad = 0;
-    const ffCheck = (name, cond, detail) => {
-      console.log(`  ${cond ? "ok  " : "FAIL"} ${name}${detail !== undefined ? ": " + detail : ""}`);
-      if (!cond) ffBad++;
-    };
+    const ffBefore = bad;
+    // общий стиль файла: fail() копит bad, отдельной третьей идиомы нет
+    const ffCheck = (name, cond, detail) =>
+      cond || fail(`${name}${detail !== undefined ? ": " + detail : ""}`);
     const FF_SET = (st) => `(function () { window.__probe.ffmpeg = ${JSON.stringify(st)}; return true; })()`;
     const FF_READ = `(function () {
       var ov = document.getElementById("ffmpeg-overlay");
@@ -2829,14 +3007,16 @@ async function waitForPage() {
     ff = await ffStep({downloading: false, extracting: false, pct: 0, ok: false, error: "Нет сети"});
     ffCheck("сбой: кнопка повтора видна, текст ошибки на месте",
             ff.retryShown && ff.status === "Нет сети" && !ff.hidden, ff.status);
-    // повтор: кнопка снова запускает докачку
+    // повтор: кнопка снова запускает докачку - считаем от предыдущего
+    // значения, а не абсолютным числом (иначе любой лишний старт выше
+    // по сценарию делал бы проверку ложной)
+    const startsBeforeRetry = ff.starts;
     await evaluate('document.getElementById("ffmpeg-retry").click(); true');
     ff = await ffStep({downloading: true, extracting: false, pct: 1, ok: false, error: null});
-    ffCheck("повтор: докачка перезапущена", ff.starts === 3, ff.starts);
+    ffCheck("повтор: докачка перезапущена", ff.starts === startsBeforeRetry + 1, ff.starts);
     ff = await ffStep({downloading: false, extracting: false, pct: 100, ok: true, error: null}, 750);
     ffCheck("повтор: успех снова закрывает оверлей", ff.hidden && ff.display === "none" && !ff.intercepts);
-    bad += ffBad;
-    console.log(ffBad ? "FAIL: ffmpeg-оверлей (см. строки выше)" : "OK: ffmpeg-оверлей прошёл все состояния");
+    console.log(bad > ffBefore ? "FAIL: ffmpeg-оверлей (см. строки выше)" : "OK: ffmpeg-оверлей прошёл все состояния");
 
     if (errors.length) { console.error("ошибки страницы:", errors); bad++; }
     code = bad ? 1 : 0;

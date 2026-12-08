@@ -249,6 +249,12 @@ def main() -> int:
          {"_type": "playlist", "entries": [
              {"filepath": "1.mp4"},
              {"_type": "playlist", "entries": [{"filepath": "2.mp4"}, None]}]}, (2, 3)),
+        # перенесено из check_downloader: счёт идёт по записям, None - тоже
+        # запись в total, вложенное дерево обходится рекурсивно
+        ("None - тоже запись в total",
+         {"entries": [{"filepath": "a.mp4"}, None, {"title": "b"}]}, (1, 3)),
+        ("вложенный плейлист: скачано/всего",
+         {"entries": [{"entries": [{"filepath": "a.mp4"}, {"filepath": "b.mp4"}]}]}, (2, 2)),
     ]
     for label, info, want in cases:
         got = counts(info)

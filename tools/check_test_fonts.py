@@ -7,7 +7,9 @@ r"""Проверка вшитых/скачиваемых шрифтов без �
   4. повторная докачка не качает заново (existing skip);
   5. битый ответ отбрасывается, .part-* не остаётся, семейств не хватает;
   6. обрыв сети не роняет вызов и не мешает следующим шрифтам;
-  7. файлы в assets/fonts совпадают с разложенными по байтам (сборка не режет).
+  7. файлы в assets/fonts совпадают с разложенными по байтам (сборка не режет);
+  8. лимиты встраивания: размер файла, Content-Length/тело при докачке и
+     суммарный размер страницы (граница включительная, лишнее отбрасывается).
 
 Запуск:  python tools/check_test_fonts.py
 Сеть:    set SYNFONIA_FONTS_NETWORK=1 — дополнительно качает шрифты по-настоящему.
@@ -15,6 +17,7 @@ r"""Проверка вшитых/скачиваемых шрифтов без �
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,6 +89,14 @@ def main() -> int:
         return 1
     iso = Path(tempfile.mkdtemp(prefix="synf-check-fonts-"))
     os.environ["LOCALAPPDATA"] = str(iso)
+    try:
+        return _run(iso)
+    finally:
+        # каталог проб убираем всегда, даже если проверка упала исключением
+        shutil.rmtree(iso, ignore_errors=True)
+
+
+def _run(iso: Path) -> int:
     for mod in ("fonts",):
         sys.modules.pop(mod, None)
     import fonts  # после подмены LOCALAPPDATA: путь считается на импорте
@@ -174,7 +185,7 @@ def main() -> int:
        "повторная раскладка восстанавливает недостающее", str(reseed["added"]))
     tracked = subprocess.run(
         ["git", "-C", str(ROOT), "ls-files", "assets/fonts"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=60,
     ).stdout.split()
     ok(len(tracked) >= len(fonts.BUNDLED_FONTS) + len(fonts.BUNDLED_LICENSES),
        "файлы assets/fonts под git", str(tracked))
@@ -185,19 +196,107 @@ def main() -> int:
         ok((ASSETS / name).read_bytes() == (root / name).read_bytes(),
            f"{name}: байты совпадают с assets/fonts")
 
+    # 8. лимиты встраивания (MAX_FONT_BYTES / MAX_TOTAL_BYTES)
+    section("8. лимиты встраивания")
+    # 8a. размер одного файла: граница строгая (>), ровно лимит проходит
+    at_limit = root / "AtLimit.woff"
+    over_limit = root / "OverLimit.woff"
+    at_limit.write_bytes(b"\0" * fonts.MAX_FONT_BYTES)
+    over_limit.write_bytes(b"\0" * (fonts.MAX_FONT_BYTES + 1))
+    ok(fonts._check_font(at_limit) == "AtLimit", "файл ровно на лимите размера проходит")
+    ok(fonts._check_font(over_limit) == "", "файл больше лимита размера отброшен")
+    ok(fonts._face_for(at_limit) is not None, "начертание ровно на лимите принимается")
+    ok(fonts._face_for(over_limit) is None, "начертание больше лимита отброшено")
+    fams = fonts.load_fonts()
+    ok("AtLimit" in fams and "OverLimit" not in fams,
+       "в семействах только файл на лимите", str(sorted(fams)))
+    # base64 от файла ровно на MAX_FONT_BYTES: полезная нагрузка data:URI
+    # (4/3 размера файла). Влезает ли она в лимит страницы, решают константы -
+    # проверка не должна просто утверждать пустой результат
+    b64 = 4 * ((fonts.MAX_FONT_BYTES + 2) // 3)
+    fits = b64 <= fonts.MAX_TOTAL_BYTES
+    ok(bool(fonts.font_css(["AtLimit"])) == fits,
+       f"встраивание файла на лимите файла: base64 {b64} "
+       f"{'влезает' if fits else 'не влезает'} в лимит страницы {fonts.MAX_TOTAL_BYTES}")
+    at_limit.unlink()
+    over_limit.unlink()
+    fonts.load_fonts()
+
+    # 8b. суммарный лимит страницы: режется по начертанию, граница тоже строгая
+    saved_total = fonts.MAX_TOTAL_BYTES
+    twin_a, twin_b = root / "TwinA.ttf", root / "TwinB.ttf"
+    twin_a.write_bytes(jb)
+    twin_b.write_bytes(jb)
+    try:
+        fonts.load_fonts()
+        faces = fonts._faces_for("JetBrains Mono")
+        ok(len(faces) == 3, "лимит страницы проверяется на трёх начертаниях", str(len(faces)))
+        uri = len(faces[0]["uri"])
+        fonts.MAX_TOTAL_BYTES = uri
+        one = fonts.font_css(["JetBrains Mono"])
+        ok(one.count("@font-face") == 1, "ровно на лимите страницы встроен один шрифт",
+           f"{one.count('@font-face')} при лимите {uri}")
+        fonts.MAX_TOTAL_BYTES = uri - 1
+        none = fonts.font_css(["JetBrains Mono"])
+        ok(none.count("@font-face") == 0, "на байт меньше лимита - не встроен никто",
+           f"{none.count('@font-face')} при лимите {uri - 1}")
+        fonts.MAX_TOTAL_BYTES = 2 * uri
+        two = fonts.font_css(["JetBrains Mono"])
+        ok(two.count("@font-face") == 2, "два шрифта ровно на границе лимита",
+           f"{two.count('@font-face')} при лимите {2 * uri}")
+        embedded = sum(len(m) for m in re.findall(r"src:url\((data:[^)]+)\)", two))
+        ok(embedded == 2 * uri, "сумма встроенных data:URI ровно на лимите", str(embedded))
+    finally:
+        fonts.MAX_TOTAL_BYTES = saved_total
+        twin_a.unlink()
+        twin_b.unlink()
+        fonts.load_fonts()
+
+    # 8c. лимит при докачке: заявленный Content-Length и фактическое тело
+    (root / "JetBrainsMono.ttf").unlink()
+    saved_urlopen = fonts.urllib.request.urlopen
+    try:
+        fonts.urllib.request.urlopen = (
+            lambda req, timeout=None: _Resp(jb, length=fonts.MAX_FONT_BYTES))
+        res = fonts.download_test_fonts(["JetBrainsMono.ttf"], on_log=lambda *_: None)
+        ok(res["added"] == ["JetBrainsMono.ttf"],
+           "Content-Length ровно на лимите не мешает скачиванию", str(res))
+        (root / "JetBrainsMono.ttf").unlink()
+        fonts.urllib.request.urlopen = (
+            lambda req, timeout=None: _Resp(jb, length=fonts.MAX_FONT_BYTES + 1))
+        res = fonts.download_test_fonts(["JetBrainsMono.ttf"], on_log=lambda *_: None)
+        ok(res["failed"] == ["JetBrainsMono.ttf"],
+           "Content-Length больше лимита -> отказ", str(res))
+        ok(not (root / "JetBrainsMono.ttf").exists() and not list(root.glob(".part-*")),
+           "после отказа по Content-Length ничего не осталось")
+        # тело - НАСТОЯЩИЙ шрифт, добитый до MAX_FONT_BYTES + 1: битым его не
+        # назвать, поэтому единственная причина отказа - лимит размера
+        oversize = jb + b"\0" * max(0, fonts.MAX_FONT_BYTES + 1 - len(jb))
+        fonts.urllib.request.urlopen = (
+            lambda req, timeout=None: _Resp(oversize, length=1024))
+        res = fonts.download_test_fonts(["JetBrainsMono.ttf"], on_log=lambda *_: None)
+        ok(res["failed"] == ["JetBrainsMono.ttf"],
+           "тело больше лимита отброшено после скачивания", str(res))
+        ok(not (root / "JetBrainsMono.ttf").exists() and not list(root.glob(".part-*")),
+           "тело сверх лимита не оставило файлов")
+    finally:
+        fonts.urllib.request.urlopen = saved_urlopen
+        fonts.seed_bundled_fonts()
+
     # опционально: настоящая сеть
     if os.environ.get("SYNFONIA_FONTS_NETWORK") == "1":
-        section("8. сетевой smoke-тест (SYNFONIA_FONTS_NETWORK=1)")
+        section("9. сетевой smoke-тест (SYNFONIA_FONTS_NETWORK=1)")
         net = Path(tempfile.mkdtemp(prefix="synf-check-fonts-net-"))
         os.environ["LOCALAPPDATA"] = str(net)
-        sys.modules.pop("fonts", None)
-        import fonts as fonts2
-        res = fonts2.download_test_fonts(on_log=lambda lvl, msg: print(f"    [{lvl}] {msg}"))
-        ok(len(res["added"]) == len(fonts2.BUNDLED_FONTS), "все шрифты скачались по сети", str(res))
-        ok(set(fonts2.load_fonts()) == FAMILIES, "семейства на месте после сети")
-        shutil.rmtree(net, ignore_errors=True)
+        try:
+            sys.modules.pop("fonts", None)
+            import fonts as fonts2
+            res = fonts2.download_test_fonts(on_log=lambda lvl, msg: print(f"    [{lvl}] {msg}"))
+            ok(len(res["added"]) == len(fonts2.BUNDLED_FONTS), "все шрифты скачались по сети", str(res))
+            ok(set(fonts2.load_fonts()) == FAMILIES, "семейства на месте после сети")
+        finally:
+            shutil.rmtree(net, ignore_errors=True)
 
-    shutil.rmtree(iso, ignore_errors=True)
     print(f"\nитог: {_checks - len(_fails)}/{_checks} ok")
     if _fails:
         print("провалено: " + ", ".join(_fails))
