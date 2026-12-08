@@ -8,8 +8,6 @@ CLI - отдельный вход в тот же движок, и его лег�
   * флаги (--dest/--subtitles/--quality/--transcode/--lang/--playlist/
     --no-group) не теряются и не путаются местами;
   * --no-ftp не создаёт FtpConfig, а без него FTP из настроек передаётся;
-  * обход: off не трогает dpi.auto, on/ask включают принудительно, auto -
-    по настройке; finish зовётся только если обход реально поднялся;
   * код возврата = 1 только при остановленной загрузке;
   * оба --help собираются, и в них есть ключевые опции.
 
@@ -91,41 +89,19 @@ def run_cli(argv: list[str]) -> int:
 
 
 def main() -> int:
-    settings = {"ftp_on": True, "ftp_active": True, "dpi_orch": "ask",
-                "language": "en"}
-    auto_calls: list[dict] = []
-    finish_calls: list[dict] = []
+    settings = {"ftp_on": True, "ftp_active": True, "language": "en"}
     saved = {
         "Downloader": download.Downloader,
         "FtpConfig": download.FtpConfig,
         "load_settings": download.load_settings,
         "default_download_dir": download.default_download_dir,
-        "registry_autofill": download.dpi.registry_autofill,
-        "seed_bundled_bypass": download.dpi.seed_bundled_bypass,
-        "pending_restore": download.dpi.pending_restore,
-        "DpiConfig": download.dpi.DpiConfig,
-        "auto": download.dpi.auto,
-        "finish": download.dpi.finish,
     }
-
-    def fake_auto(cfg, log=None, force=False):
-        auto_calls.append({"force": force})
-        return {"ok": True, "started": True, "original": {"was": "off"}}
-
-    def fake_finish(cfg, log=None):
-        finish_calls.append({})
 
     try:
         download.Downloader = FakeDownloader
         download.FtpConfig = FakeFtp
         download.load_settings = lambda: dict(settings)
         download.default_download_dir = lambda: Path("D:/Videos")
-        download.dpi.registry_autofill = lambda on_log=None: None
-        download.dpi.seed_bundled_bypass = lambda on_log=None: None
-        download.dpi.pending_restore = lambda: False
-        download.dpi.DpiConfig = lambda s, lang: {"settings": s, "lang": lang}
-        download.dpi.auto = fake_auto
-        download.dpi.finish = fake_finish
 
         # 1. значения по умолчанию
         section("1. значения по умолчанию")
@@ -140,9 +116,6 @@ def main() -> int:
            "субтитры/качество/кодек по умолчанию")
         ok(call.get("lang") == "en", "язык по умолчанию", call.get("lang"))
         ok(isinstance(call.get("ftp"), FakeFtp), "FTP из настроек передан")
-        ok(auto_calls and auto_calls[-1]["force"] is False,
-           "обход auto: без принуждения", str(auto_calls[-1]))
-        ok(len(finish_calls) == 1, "обход поднялся - finish после загрузки", str(len(finish_calls)))
 
         # 2. флаги
         section("2. флаги")
@@ -179,37 +152,14 @@ def main() -> int:
            "FTP выключен в настройках - конфиг передан, но enabled=False")
         settings["ftp_on"] = True
 
-        # 5. обход
-        section("5. обход")
-        auto_calls.clear()
-        finish_calls.clear()
-        run_cli(["https://youtu.be/z", "--bypass", "off"])
-        ok(not auto_calls and not finish_calls, "--bypass off не трогает обход")
-        run_cli(["https://youtu.be/z", "--bypass", "on"])
-        ok(auto_calls and auto_calls[-1]["force"] is True, "--bypass on принудительный")
-        run_cli(["https://youtu.be/z", "--bypass", "ask"])
-        ok(auto_calls and auto_calls[-1]["force"] is True,
-           "--bypass ask в терминале = принудительно")
-        auto_calls.clear()
-
-        def fake_auto_fail(cfg, log=None, force=False):
-            auto_calls.append({"force": force})
-            return {"ok": False, "error": "нет прав"}
-
-        download.dpi.auto = fake_auto_fail
-        finish_calls.clear()
-        run_cli(["https://youtu.be/z", "--bypass", "on"])
-        ok(not finish_calls, "обход не поднялся - finish не зовётся")
-        download.dpi.auto = fake_auto
-
-        # 6. код возврата
-        section("6. код возврата")
+        # 5. код возврата
+        section("5. код возврата")
         FakeDownloader.stopped = True
         ok(run_cli(["https://youtu.be/z"]) == 1, "остановленная загрузка - код 1")
         FakeDownloader.stopped = False
 
-        # 7. плохой выбор
-        section("7. плохой выбор")
+        # 6. плохой выбор
+        section("6. плохой выбор")
         try:
             with redirect_stderr(io.StringIO()):
                 run_cli(["https://youtu.be/z", "--quality", "huge"])
@@ -217,8 +167,8 @@ def main() -> int:
         except SystemExit as exc:
             ok(exc.code == 2, "неизвестное качество - код 2", str(exc.code))
 
-        # 8. --help обеих точек входа
-        section("8. --help")
+        # 7. --help обеих точек входа
+        section("7. --help")
         env = dict(os.environ, PYTHONUTF8="1")
         for script, must in (("download.py", "--no-ftp"), ("core.py", "--transcode")):
             proc = subprocess.run([sys.executable, str(ROOT / script), "--help"],
@@ -229,11 +179,7 @@ def main() -> int:
                f"код {proc.returncode}: {(proc.stderr or '')[-160:]}")
     finally:
         for name, val in saved.items():
-            if name in ("registry_autofill", "seed_bundled_bypass", "pending_restore",
-                        "DpiConfig", "auto", "finish"):
-                setattr(download.dpi, name, val)
-            else:
-                setattr(download, name, val)
+            setattr(download, name, val)
 
     print(f"\nитог: {_checks - len(_fails)}/{_checks} ok")
     if _fails:

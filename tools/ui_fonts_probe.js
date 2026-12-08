@@ -1375,9 +1375,8 @@ async function waitForPage() {
     // 3) неактивная кнопка режима выгрузки (FTP). Поле «Режим» имеет
     // visible_if: _WHEN_ACTIVE - при выключенном флаге оно display:none и
     // наводиться не на что, поэтому флаг включаем на время проверок.
-    // Селектор намеренно с вешен на #ftp-mode: переключатель такого вида
-    // есть и у раздела «Обход» (вкладка идёт раньше), и общий .mode-switch
-    // навёлся бы именно на него - проверка прошла бы мимо выгрузки.
+    // Селектор намеренно привязан к #ftp-mode: общий .mode-switch навёлся бы
+    // на любой другой переключатель того же вида, если он появится.
     await evaluate('switchSection("ftp"); true');
     await sleep(200);
     await evaluate(`(function () {
@@ -2431,6 +2430,50 @@ async function waitForPage() {
     })()`);
     if (!fbtnOpen) fail("кнопка «Загрузить FFmpeg» не открыла оверлей докачки");
     console.log(`  кнопка ffmpeg: note="${fbtn.text.slice(0, 42)}" кнопка="${fbtn.btn}" открыла=${fbtnOpen}`);
+
+    // ===== Diaspas: группа карточки настроек =====
+    // Обходчик вынесен в отдельное приложение: карточка только поясняет это
+    // (note-текст) и ведёт на его страницу кнопкой. Проверяем, что группа
+    // реально отрисована, и что клик по кнопке доходит до API (стаб считает
+    // вызовы в __probe.diaspasOpened: 1 после первого, 2 после второго).
+    console.log("--- Diaspas ---");
+    const dias = await evaluate(`(function () {
+      var ov = document.getElementById("settings-overlay");
+      if (ov.hidden) document.getElementById("settings-btn").click();
+      switchSection("diaspas");
+      var sec = document.getElementById("section-diaspas");
+      var note = document.getElementById("diaspas-note");
+      var btn = document.getElementById("open-diaspas");
+      window.__probe.diaspasOpened = 0;
+      return {section: !!sec && !sec.hidden,
+              note: note ? note.textContent.trim() : null,
+              key: note ? note.getAttribute("data-i18n") : null,
+              want: t("sheet.diaspas.note"),
+              btn: btn ? btn.textContent.trim() : null,
+              btnInSection: !!(sec && btn && sec.contains(btn)),
+              before: window.__probe.diaspasOpened};
+    })()`);
+    const diasClicks = await evaluate(`(function () {
+      var btn = document.getElementById("open-diaspas");
+      btn.click();
+      var first = window.__probe.diaspasOpened;
+      btn.click();
+      return {first: first, second: window.__probe.diaspasOpened};
+    })()`);
+    const diasChecks = [
+      ["группа Diaspas есть в карточке", dias.section === true],
+      ["note-текст Diaspas отрисован переводом, а не ключом",
+        !!dias.note && dias.note.length > 0 && dias.key === "sheet.diaspas.note" &&
+        dias.note === dias.want && dias.note !== dias.key],
+      ["кнопка «Открыть Diaspas» есть в группе",
+        dias.btnInSection && !!dias.btn && dias.btn.length > 0],
+      ["клик по кнопке зовёт API (1, затем 2)",
+        dias.before === 0 && diasClicks.first === 1 && diasClicks.second === 2],
+    ];
+    diasChecks.forEach(([name, okFlag]) => { if (!okFlag) fail(name); });
+    console.log(`  группа=${dias.section} note="${dias.note}" ` +
+      `кнопка="${dias.btn}" клики=${diasClicks.first}/${diasClicks.second}`);
+    await evaluate('switchSection("ui"); true');
 
     console.log("--- контраст элементов ---");
     const contrast = await evaluate(CONTRAST);

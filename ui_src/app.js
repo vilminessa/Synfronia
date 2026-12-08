@@ -442,9 +442,6 @@
       settingsOpener = (document.activeElement && document.activeElement !== document.body)
         ? document.activeElement : null;
       focusSettings();
-      // карточка открылась: если пользователь остался на вкладке «Обход»,
-      // плашке нужно свежее состояние, а маршруту - свежая проба
-      if (window.synfSettingsShown) window.synfSettingsShown();
     } else {
       // ловушка фокуса: пока карточка открыта, Tab не должен уходить на вкладки
       // и поля главного окна - они inert и всё равно не получают фокус.
@@ -520,9 +517,6 @@
     try {
       var st = await pywebview.api.poll(since);
       if (typeof st.log_cursor === "number") since = st.log_cursor;
-      // ход проверки стратегий в карточке настроек (кнопка «Проверить все»):
-      // карточка - часть этой же страницы, поэтому полоску двигает тот же опрос
-      if (window.__synfDpiProgress) window.__synfDpiProgress(st.dpi_progress);
       if (st.logs && st.logs.length) {
         var box = document.getElementById("log");
         box.value += st.logs.join("\n") + "\n";
@@ -687,32 +681,9 @@
       // В конфиге загрузки только то, что выбирается в этом окне: папка,
       // субтитры, качество, кодек и сеть живут в настройках, и Python берёт
       // их сам - значения в обоих окнах не могут разойтись.
-      // Диалог «обход нужен»: Python в режиме «Спрашивать» возвращает
-      // need_bypass и НЕ стартует загрузку - решение принимает человек.
-      // pending держит сам запуск, чтобы после ответа продолжить ровно то же.
-      var pendingBypass = null;
-
-      function showBypassPrompt(running) {
-        var hint = document.getElementById("bypass-hint");
-        if (hint) hint.textContent = t(running ? "sheet.dpi.prompt.running"
-                                               : "sheet.dpi.prompt.none");
-        var overlay = document.getElementById("bypass-overlay");
-        if (overlay) overlay.classList.remove("bypass-hidden");
-      }
-
-      function hideBypassPrompt() {
-        var overlay = document.getElementById("bypass-overlay");
-        if (overlay) overlay.classList.add("bypass-hidden");
-      }
-
       async function startJob(kind, cfg, list) {
         var res = kind === "bulk" ? await pywebview.api.start_bulk(cfg)
                                   : await pywebview.api.start_download(cfg);
-        if (res && res.need_bypass) {
-          pendingBypass = {kind: kind, cfg: cfg, list: list};
-          showBypassPrompt(!!res.running);
-          return;
-        }
         if (res && res.error) {
           document.getElementById("status").textContent = res.error;
           return;
@@ -725,15 +696,6 @@
           if (offer) offer.hidden = true;
           showBulkView(list);
         }
-      }
-
-      function answerBypass(choice) {
-        hideBypassPrompt();
-        var job = pendingBypass;
-        pendingBypass = null;
-        if (!job) return;
-        job.cfg.bypass = choice;
-        startJob(job.kind, job.cfg, job.list);
       }
 
       document.getElementById("download").addEventListener("click", async function() {
@@ -771,12 +733,6 @@
         // блокируем до реального завершения: итог придёт в poll()
         this.disabled = true;
         pywebview.api.stop_download();
-      });
-      document.getElementById("bypass-on").addEventListener("click", function() {
-        answerBypass("on");
-      });
-      document.getElementById("bypass-off").addEventListener("click", function() {
-        answerBypass("off");
       });
       ffmpegRetry.addEventListener("click", function() {
         ffmpegRetry.style.display = "none";

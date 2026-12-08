@@ -20,9 +20,9 @@ English · [Русский](README.ru.md)
 
 ## Screenshots
 
-| Strategy picker | Bulk download |
+| Main window | Bulk download |
 |---|---|
-| ![Bypass picker: strategies with colored marks](screenshots/03-strategies-technology_day.png) | ![Bulk download: per-link statuses](screenshots/04-bulk-night_sky.png) |
+| ![Main window: paste a link and download](screenshots/01-main-scarred_mind.png) | ![Bulk download: per-link statuses](screenshots/04-bulk-night_sky.png) |
 
 | Download options | FTP upload |
 |---|---|
@@ -46,10 +46,10 @@ English · [Русский](README.ru.md)
 - **FTP/FTPS upload** — finished files can be pushed to your server
   automatically: plain FTP or FTPS, folders are created for you, path and
   file name follow templates, there is a connection test and retries.
-- **If YouTube does not open** — the *Bypass* tab: *Check the route* shows
-  what blocks you, *Test all* tries every strategy and marks working ones
-  with **colored dots**, *Turn bypass on* raises the selected one. You can
-  also let Synfronia raise the bypass before a download and drop it after.
+- **If YouTube does not open** — install
+  [Diaspas](https://github.com/vilminessa/Diaspas): a separate app for
+  bypassing blocks. The settings card has a reminder block with an
+  *Open Diaspas* button.
 - **Looks** — 6 built-in themes plus your own, custom interface font,
   6 interface languages (English, Russian, Japanese, Chinese, Spanish,
   German).
@@ -83,20 +83,6 @@ The **Bulk** tab takes a list of links: one per line, `#` starts a comment,
 empty lines are skipped and duplicates removed. Press *Download* (or
 Ctrl+Enter) — the queue starts, every line gets a result mark, and failed
 links can be kept and retried.
-
-### If YouTube does not open
-
-1. **Bypass** tab → **Check the route**: four checks tell whether YouTube
-   opens and whether video and thumbnails come through.
-2. **Test all** tries every strategy of the installed bypass: green dot —
-   fully works, orange — partial, red — no. (Takes a couple of minutes and
-   can be interrupted — everything already tested is kept.)
-3. **Turn bypass on** — and YouTube works again. The switch at the top of
-   the tab always shows whether the bypass is on right now, which strategy
-   it uses and when the route was last checked.
-4. The lazy option: orchestration set to **Ask** (default) offers to raise
-   the bypass before a download, **Automatic** does it silently and drops
-   it afterwards.
 
 ### FTP upload
 

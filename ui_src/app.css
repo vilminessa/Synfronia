@@ -58,16 +58,14 @@
      акцентный текст на светлых темах проваливался (жалоба у mode-switch).
      Сгруппирован с компонентами, которые несут те же классы: один текст -
      обе точки применения, класс готов для новых элементов разметки. */
-  .btn-outline, .theme-actions button, .bypass-dialog-row button,
-  .bypass-repo, .bypass-row-btn {
+  .btn-outline, .theme-actions button {
     padding: 7px 12px;
     border: 1px solid var(--widget);
     background: var(--surface); color: var(--text);
     border-radius: var(--radius-s);
     font-size: var(--fs-base); cursor: pointer;
   }
-  .btn-outline:hover, .theme-actions button:hover,
-  .bypass-dialog-row button:hover, .bypass-repo:hover, .bypass-row-btn:hover {
+  .btn-outline:hover, .theme-actions button:hover {
     background: var(--surface); border-color: var(--accent); color: var(--text);
   }
   /* primary: акцентная заливка, текст цвета фона темы - единственный способ
@@ -87,7 +85,7 @@
   .btn-ghost:hover, .link-btn:hover {
     background: none; text-decoration: underline; opacity: 1;
   }
-  /* размеры: sm - плотные кнопки карточек, lg - крупные диалога обхода */
+  /* размеры: sm - плотные кнопки карточек, lg - крупные кнопки диалогов */
   .btn-sm { padding: 7px 12px; font-size: var(--fs-base); }
   .btn-lg { padding: 10px 18px; font-size: var(--fs-md); }
   .icon-btn {
@@ -110,64 +108,10 @@
   .row input { flex: 1 1 0; min-width: 0; }
   .note { margin-top: 6px; font-size: var(--fs-sm); opacity: .7; }
   /* пустое пояснение не рисуется вообще: иначе оно занимает место и
-     остаётся тёмным квадратом рядом с кнопками. Полоса прогресса текста
-     не содержит вовсе - для неё исключение, иначе она не появится */
-  .note:empty:not(#dpi-progress) { display: none; }
+     остаётся тёмным квадратом рядом с кнопками */
+  .note:empty { display: none; }
   #ftp-test-note.ok { color: var(--ok); opacity: 1; }
   #ftp-test-note.bad { color: var(--err); opacity: 1; }
-  /* три состояния маршрута цветами темы: полный доступ - зелёный,
-     частичный - оранжевый, нет доступа - красный. Строку состояния и
-     бейдж под селектом красит одно и то же правило */
-  #dpi-note.ok, #dpi-bat-note.ok { color: var(--ok); opacity: 1; }
-  #dpi-note.warn, #dpi-bat-note.warn { color: var(--warn); opacity: 1; }
-  #dpi-note.bad, #dpi-bat-note.bad { color: var(--err); opacity: 1; }
-  /* полоса хода проверки стратегий: ширину заливки задаёт --p из JS,
-     элемент - поле note из схемы, поэтому снимаем его «боксовость» */
-  #dpi-progress {
-    display: none;
-    width: 132px; height: 8px;
-    padding: 0;
-    background: var(--widget);
-    border-left: 0;
-    border-radius: 4px;
-    overflow: hidden;
-    opacity: 1;
-  }
-  #dpi-progress:not([hidden]) { display: inline-block; }
-  #dpi-progress::after {
-    content: ""; display: block; height: 100%;
-    width: var(--p, 0%);
-    background: var(--accent);
-    transition: width var(--dur-slow) var(--ease-out);
-  }
-  /* ---- плашка состояния обхода: точка + что запущено + последняя проба --- */
-  /* свой ряд (см. row_class в схеме): плита и тумблер всегда в одну линию,
-     плита ужимается с многоточием, кнопка не переносится */
-  .state-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
-  .state-row button { flex: 0 0 auto; white-space: nowrap; }
-  /* тумблер молчит во время прогона стратегий - старт/стоп посреди
-     перебора сломали бы его чередование запусков */
-  .state-row button:disabled { opacity: var(--op-disabled); cursor: default; }
-  #dpi-state {
-    flex: 1 1 auto; min-width: 0;
-    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
-    opacity: 1;
-  }
-  #dpi-state .state-dot {
-    flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%;
-    background: var(--widget);
-  }
-  #dpi-state .state-dot.on { background: var(--ok); }
-  #dpi-state .state-main {
-    flex: 0 1 auto; min-width: 0;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  /* время пробы уходит вправо (при переносе - на свою строку) */
-  #dpi-state .state-route { margin-left: auto; font-size: var(--fs-sm); opacity: .8; }
-  #dpi-state .state-route.ok { color: var(--ok); opacity: 1; }
-  #dpi-state .state-route.warn { color: var(--warn); opacity: 1; }
-  #dpi-state .state-route.bad { color: var(--err); opacity: 1; }
-  #dpi-state .state-route.none { opacity: .7; }
 
   /* ---- подсказки ----
      Один элемент на страницу (см. initTooltips в common.js): показывается с

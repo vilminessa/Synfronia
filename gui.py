@@ -1,21 +1,16 @@
 """Web-интерфейс (pywebview/EdgeChromium) для Synfronia. Модульные темы."""
 
-import json
 import os
 import queue
-import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
-import zipfile
+import webbrowser
 from collections import deque
 
 import webview
 
-import dpi
 import settings_schema
 from core import (
     Downloader,
@@ -48,19 +43,10 @@ from paths import crash_evidence, kill_orphan_webviews, logs_dir, \
     minidump_fault, newest_crash_dump, normalize_msg, webview_child_running
 
 seed_bundled_fonts()   # вшитые шрифты в папку шрифтов: первый запуск работает без сети
-dpi.registry_autofill(on_log=file_log)   # свои установки (службы, типовые папки)
-dpi.seed_bundled_bypass(on_log=file_log)   # вшитый обход в Bypass: тоже без сети
 load_languages()
 load_fonts()   # раньше load_themes: темы проверяют font/font_mono по списку семейств
 load_themes()
 _settings = load_settings()
-if dpi.pending_restore():
-    # Хвост от прерванной (убитой) загрузки: снятое состояние надо вернуть,
-    # иначе пользователь останется без своего обхода. В фоне - восстановление
-    # занимает пару секунд, а окно не должно ждать.
-    threading.Thread(target=dpi.restore,
-                     kwargs={"cfg": dpi.DpiConfig(_settings), "log": file_log},
-                     daemon=True, name="bypass-restore").start()
 HTML = build_page(_settings.get("theme", "scarred_mind"))
 
 # Сколько строк лога держим в памяти для JS. Буфер кольцевой: при переполнении
@@ -87,6 +73,10 @@ _RESULT_MODE = {
     "warn": "warn",
     "failed": "failed",
 }
+
+# Страница Diaspas: обход блокировок живёт отдельным приложением, карточка
+# настроек только поясняет это и ведёт сюда (см. Api.open_diaspas_page).
+DIASPAS_URL = "https://github.com/vilminessa/Diaspas"
 
 
 def _summary(dl) -> tuple[str, int, int]:
@@ -117,62 +107,6 @@ def _parse_bulk(text: str) -> tuple[list[str], int]:
     return urls, skipped
 
 
-def _release_entries(payload: list, repo: str) -> list:
-    """Разбор списка релизов: первый zip-ассет, либо архив ветки (zipball).
-
-    Репозитории без релизов (zapret-win-bundle) получают одну запись master -
-    в диалоге она помечена флагом branch и подписывается переводом.
-    """
-    entries = []
-    for rel in payload if isinstance(payload, list) else []:
-        assets = [a for a in (rel.get("assets") or [])
-                  if str(a.get("name", "")).lower().endswith(".zip")]
-        asset = assets[0] if assets else {}
-        entries.append({
-            "tag": str(rel.get("tag_name") or ""),
-            "name": str(rel.get("name") or rel.get("tag_name") or ""),
-            "url": asset.get("browser_download_url"),
-            "asset": str(asset.get("name") or ""),
-            "size": int(asset.get("size") or 0),
-            "published": str(rel.get("published_at") or ""),
-            "branch": False,
-        })
-    if not entries:
-        entries.append({
-            "tag": "master", "name": "master",
-            "url": f"https://api.github.com/repos/{repo}/zipball/master",
-            "asset": "master.zip", "size": 0, "published": "", "branch": True,
-        })
-    return entries
-
-
-def _merge_tree(src: Path, dst: Path) -> list:
-    """Переносит содержимое src в dst (staging -> установка).
-
-    Идентичные файлы не трогаем (занятый winws.exe той же версии не мешает),
-    отличающиеся и занятые собираем в список - операция не роняется на
-    первом отказе. Возвращает занятые пути (через /, как в архиве).
-    """
-    locked = []
-    for child in sorted(src.rglob("*")):
-        rel = child.relative_to(src).as_posix()
-        target = dst / child.relative_to(src)
-        if child.is_dir():
-            try:
-                target.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                locked.append(rel)
-            continue
-        if target.exists() and dpi.files_identical(child, target):
-            continue
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(child, target)
-        except OSError:
-            locked.append(rel)
-    return locked
-
-
 class Api:
     def __init__(self) -> None:
         self.settings = load_settings()
@@ -189,13 +123,6 @@ class Api:
         self._cancel = False
         # массовая загрузка: None вне цикла, иначе счётчики для poll()
         self._bulk: dict | None = None
-        # ход проверки стратегий («Проверить все»): None вне прогона, иначе
-        # {running, i, n, name, state, results} - им карточка рисует полоску,
-        # «12/22» и точки стратегий, пока помощник меряет
-        self._dpi_progress: dict | None = None
-        # последняя проба маршрута (отчёт с мс и временем): им плашка
-        # состояния говорит «проверено 14:22», не трогая сеть
-        self._last_probe: dict | None = None
         # упавшие ссылки прошлой массовой загрузки — их подставляет кнопка
         # «Оставить неудавшиеся» (сбрасывается при следующем старте)
         self._bulk_failed: list[str] = []
@@ -326,10 +253,6 @@ class Api:
     # -- состояние (poll из JS) ----------------------------------------------
     def poll(self, since: int = 0) -> dict:
         with self._lock:
-            # правда - с диска: dpi_dir/dpi_bat пишет сам dpi.py (выбор
-            # установки, подбор стратегии), снапшот этого не видит - карточка
-            # и плашка обязаны показывать то, что реально записано
-            self.settings = load_settings()
             lines = list(self._logs)
             # Кольцевой буфер: индексы «поехали», поэтому отдаём хвост от
             # max(since, oldest) и всегда сообщаем актуальный курсор.
@@ -351,14 +274,6 @@ class Api:
                 "fonts_rev": self._fonts_rev,
                 # массовая: None вне цикла, иначе {total,index,done,failed}
                 "bulk": dict(self._bulk) if self._bulk else None,
-                # ход проверки стратегий: None, пока перебор не запущен
-                "dpi_progress": (dict(self._dpi_progress)
-                                 if self._dpi_progress else None),
-                # состояние обхода для плашки: только пока открыта карточка -
-                # снимок процессов локальный (без сети), но и его нет смысла
-                # считать, когда карточки на экране нет
-                "bypass_state": (self._bypass_state_locked()
-                                 if self._settings_open else None),
                 # упавшие ссылки прошлой массовой (для «Оставить неудавшиеся»)
                 "bulk_failed": list(self._bulk_failed),
                 # финальные построчные статусы последней массовой: воркер уже
@@ -383,18 +298,12 @@ class Api:
             self._ffmpeg["ok"] = found
         if self._transcoders is None:
             self._transcoders = available_transcoders()
-        registry = dpi.registry_load()
         return {
             "settings": dict(self.settings),
             "ffmpeg": found,
             "default_dir": self._dest or str(default_download_dir()),
             "transcoders": list(self._transcoders),
             "fonts": fonts_embed(),
-            # установки обхода: карточка рисует селект из этого списка
-            "bypasses": [{"id": i.get("id"), "path": i.get("path"),
-                          "layout": i.get("layout"),
-                          "source": i.get("source")} for i in registry["items"]],
-            "bypass_active": registry["active"],
             # карточка открыта? после пересборки страницы её надо вернуть
             "settings_open": self._settings_open,
         }
@@ -612,6 +521,18 @@ class Api:
         except OSError:
             pass
 
+    # -- Diaspas (внешнее приложение) -----------------------------------------
+    def open_diaspas_page(self) -> None:
+        """Открывает страницу Diaspas в браузере (кнопка «Открыть Diaspas»)."""
+        # адрес наш, но в браузер пускаем только http(s): чужая ссылка
+        # (file:///, javascript:) не должна получить «открыть что угодно»
+        if not DIASPAS_URL.lower().startswith(("http://", "https://")):
+            return
+        try:
+            webbrowser.open(DIASPAS_URL)
+        except OSError:
+            pass
+
     # -- диалог папки --------------------------------------------------------
     def browse_folder(self):
         """Выбор папки загрузки. Отдельного окна настроек больше нет, поэтому
@@ -634,11 +555,6 @@ class Api:
         dest = self._dest or str(default_download_dir())
         if not url:
             return {"error": tr(self._lang, "p.enter_url")}
-        choice = cfg.get("bypass")   # явный выбор из диалога: "on" | "off" | None
-        if self._need_bypass_dialog(choice):
-            # режим «спрашивать»: спрашиваем ДО старта воркера, чтобы
-            # решение принималось по живому маршруту, а не по догадке
-            return {"need_bypass": True, "running": bool(dpi.status()["running"])}
         playlist = bool(cfg.get("playlist"))
         if not playlist and is_playlist(url):
             self._log("warning", tr(self._lang, "p.playlist_warn"))
@@ -657,22 +573,11 @@ class Api:
         threading.Thread(
             target=lambda: self._run(url, dest, playlist,
                                      bool(cfg.get("group", True)),
-                                     subtitles, quality, transcode, ftp,
-                                     choice),
+                                     subtitles, quality, transcode, ftp),
             daemon=True,
             name="yt-dlp",
         ).start()
         return {}
-
-    def _need_bypass_dialog(self, choice) -> bool:
-        """Режим «спрашивать» и закрытый маршрут -> пора спросить пользователя."""
-        if choice is not None:
-            return False   # выбор уже сделан (второй проход после диалога)
-        if str(settings_schema.value(self.settings, "dpi.orch") or "off") != "ask":
-            return False
-        # короткий таймаут: клик по кнопке не должен висеть; обе цели, иначе
-        # «веб открыт, а видео не отдаётся» выглядело бы как успех
-        return not dpi.probe_all(timeout=3)["ok"]
 
     def start_bulk(self, cfg: dict) -> dict:
         """Массовая загрузка: список ссылок, каждая - отдельным запуском.
@@ -687,9 +592,6 @@ class Api:
             self._log("warning", tr(self._lang, "p.bulk_skip", n=skipped))
         if not urls:
             return {"error": tr(self._lang, "status.enter.bulk")}
-        choice = cfg.get("bypass")
-        if self._need_bypass_dialog(choice):
-            return {"need_bypass": True, "running": bool(dpi.status()["running"])}
         dest = self._dest or str(default_download_dir())
         subtitles = str(settings_schema.value(self.settings, "dl.subtitles") or "en")
         quality = str(settings_schema.value(self.settings, "dl.quality") or "lossless")
@@ -713,16 +615,15 @@ class Api:
         ftp = FtpConfig(self.settings, self._lang)
         threading.Thread(
             target=lambda: self._run_bulk(urls, dest, bool(cfg.get("group", True)),
-                                          subtitles, quality, transcode, ftp, choice),
+                                          subtitles, quality, transcode, ftp),
             daemon=True,
             name="yt-dlp-bulk",
         ).start()
         return {}
 
     def _run(self, url, dest, playlist, group, subtitles, quality, transcode,
-             ftp=None, choice: str | None = None) -> None:
+             ftp=None) -> None:
         crashed = False
-        ctx = self._bypass_begin(choice)
         try:
             self.dl.download(
                 url,
@@ -761,15 +662,12 @@ class Api:
                     key = _STATUS_KEY.get(mode, "p.ready")
                     self._status = tr(self._lang, key, ok=got, total=all_got)
                 self._progress = {"mode": "determinate", "value": 100.0}
-            # обход гасим сразу после окончания - итоговая строка и подсветка
-            # кнопки не должны ждать taskkill
-            self._bypass_end(ctx)
         # итог загрузки (busy -> result/status) - будим сразу: кнопка и
         # статус не должны ждать heartbeat
         self._ping()
 
     def _run_bulk(self, urls, dest, group, subtitles, quality, transcode,
-                  ftp=None, choice: str | None = None) -> None:
+                  ftp=None) -> None:
         """Воркер массовой загрузки: последовательно, по ссылке на запуск.
 
         Ошибки ссылки не прерывают цикл: итог считается по каждой, детали - в
@@ -779,7 +677,6 @@ class Api:
         total = len(urls)
         done = failed = 0
         cancelled = False
-        ctx = self._bypass_begin(choice)
         try:
             for i, url in enumerate(urls, 1):
                 with self._lock:
@@ -846,394 +743,8 @@ class Api:
                     self._result = _RESULT_MODE.get("partial", "warn")
                     self._status = tr(self._lang, "p.done_partial",
                                       ok=done, total=total)
-            self._bypass_end(ctx)
         # итог массовой: busy, result, финальные статусы строк
         self._ping()
-
-    def _bypass_begin(self, bypass: str | None = None):
-        """Поднимает обход перед загрузкой. Контекст для _bypass_end или None.
-
-        Режим берётся из настройки dpi_orch: «выключено» и «спрашивать»
-        без явного выбора не трогают систему; «автоматически» и явный
-        выбор (bypass="on") снимают исходное состояние, поднимают
-        выбранную стратегию и сохраняют запись о прежнем - по ней
-        _bypass_end вернёт всё как было.
-
-        Любая ошибка здесь не должна ронять загрузку: исключения глушим
-        с записью в журнал, дальше идём как есть (с закрытым маршрутом
-        yt-dlp сам скажет).
-        """
-        if bypass == "off":
-            return None   # явный выбор «продолжить без обхода»
-        cfg = self._cfg()
-        try:
-            res = dpi.auto(cfg, log=self._log, force=(bypass == "on"))
-        except Exception as exc:  # noqa: BLE001 - обход не должен ломать загрузку
-            self._log("error", str(exc))
-            return None
-        if not res.get("ok"):
-            if res.get("error"):
-                self._log("error", res["error"])
-            return None
-        # started=False - обход не требуется или не разрешён: чинить нечего
-        if not res.get("started"):
-            return None
-        return {"cfg": cfg, "original": res.get("original") or {},
-                "strategy": res.get("strategy")}
-
-    def _bypass_end(self, ctx) -> None:
-        """Что делать с обходом после загрузки - по настройке dpi_after."""
-        if not ctx:
-            return
-        cfg = ctx.get("cfg")
-        if cfg is None:
-            return
-        try:
-            dpi.finish(cfg, log=self._log)
-        except Exception as exc:  # noqa: BLE001 - итог загрузки не должен упасть
-            self._log("warning", str(exc))
-
-    # -- плашка состояния: включён ли обход вообще ---------------------------
-    def _cfg(self) -> dpi.DpiConfig:
-        r"""Конфиг обхода из СВЕЖИХ настроек с диска.
-
-        dpi.py пишет dpi_dir/dpi_bat сам (выбор установки, подбор, выбор
-        активной установки в реестре) - снапшот self.settings этого не видит.
-        Из-за того, что конфиг строился из снапшота, после выбора 1.10.3
-        обход, тесты и оркестрация продолжали работать с D:\zapret-1.10.2, а
-        плашка показывала последнюю выбранную в UI стратегию. Маленький JSON
-        читаем заново - это копейки, а расхождение стоило бы работы не тем
-        обходом.
-        """
-        return dpi.DpiConfig(load_settings(), self._lang)
-
-    def _remember_probe(self, report) -> None:
-        """Запомнить последний отчёт маршрута для плашки состояния.
-
-        Плашка не должна пинговать сеть сама - она показывает, что мерилось
-        последним, и время замера. Отчёта нет только у отказов, случившихся
-        до проб (нет папки, нет прав) - тогда кэш не трогаем.
-        """
-        if isinstance(report, dict) and report.get("targets"):
-            with self._lock:
-                self._last_probe = report
-
-    def _bypass_state_locked(self) -> dict:
-        """Состояние для плашки. Вызывается УЖЕ под self._lock (из poll и
-        dpi_status) - там же обновляется self.settings, поэтому здесь можно
-        брать снапшот без нового чтения диска под замком."""
-        st = dpi.status()
-        cfg = dpi.DpiConfig(self.settings, self._lang)
-        return {"running": bool(st.get("running")), "pid": st.get("pid"),
-                "strategy": cfg.bat, "install": cfg.dir,
-                "last_probe": dict(self._last_probe) if self._last_probe else None}
-
-    def dpi_status(self) -> dict:
-        """Состояние обхода для плашки: локально, БЕЗ единой пробы сети.
-
-        Плашка спрашивает два разных вопроса, и они не смешиваются: «что
-        запущено» (снимок процессов, всегда свежий) и «что отвечало в
-        последний раз» (кэш последнего отчёта с его временем). Сам маршрут
-        меряется только когда карточка открывает вкладку «Обход» или когда
-        нажата кнопка проверки - само по себе состояние сети не пингуется.
-        """
-        with self._lock:
-            # свежие значения с диска: выбор установки мог прийти из dpi.py
-            # (реестр), минуя save_setting - снапшот бы соврал
-            self.settings = load_settings()
-            return self._bypass_state_locked()
-
-    def dpi_probe(self) -> dict:
-        """«Проверить маршрут»: отчёт по всем четырём целям.
-
-        Отчёт, а не «да/нет»: строка состояния показывает, что именно
-        ответило, с какими мс, почему остальные молчат и в какую секунду
-        это было замечено. Тот же отчёт возвращают включение и выключение,
-        поэтому надписи не могут разойтись с журналом.
-        """
-        cfg = self._cfg()
-        report = dpi.status_report(cfg, log=self._log)
-        self._remember_probe(report)
-        return {"ok": True, "report": report}
-
-    def dpi_start(self) -> dict:
-        """Запуск обхода по кнопке: в ответ - тот же отчёт, что у проверки."""
-        cfg = self._cfg()
-        res = dpi.start(cfg, log=self._log)
-        self._remember_probe(res.get("report"))
-        return res
-
-    def dpi_scan(self) -> dict:
-        """«Проверить все»: перебор стратегий с живым ходом в poll().
-
-        Пока помощник меряет, dpi_progress несёт текущую стратегию и уже
-        проверенные - карточка рисует полоску, «12/22» и точки; после
-        итога поле обнуляется, и JS понимает, что пора перечитать кэш.
-        """
-        cfg = self._cfg()
-        names = dpi.strategies(cfg)
-        with self._lock:
-            self._dpi_progress = {"running": True, "i": 0, "n": len(names),
-                                  "name": "", "state": "", "results": []}
-
-        def _progress(payload: dict) -> None:
-            rows = [{"name": str(r.get("name") or ""),
-                     "state": str(r.get("state") or "none"),
-                     "ms": int(r.get("ms") or 0)}
-                    for r in (payload.get("results") or [])]
-            with self._lock:
-                self._dpi_progress = {
-                    "running": True,
-                    "i": int(payload.get("i") or 0),
-                    "n": int(payload.get("n") or len(names)),
-                    "name": str(payload.get("name") or ""),
-                    "state": str(payload.get("state") or ""),
-                    "results": rows,
-                }
-
-        try:
-            res = dpi.scan(cfg, log=self._log, progress=_progress)
-        finally:
-            with self._lock:
-                self._dpi_progress = None
-        if res.get("ok"):
-            # подбор пишет dpi_bat - без ui_rev карточка показала бы старое
-            self._bump_ui()
-        # плашке есть что показать и без новой пробы: помощник только что
-        # замерил четыре цели выигравшей стратегии - берём их отчёт
-        entry = next((r for r in res.get("results") or []
-                      if r.get("name") == res.get("best")), None)
-        targets = (entry or {}).get("targets")
-        if res.get("ok") and isinstance(targets, dict) and targets:
-            st = dpi.status()
-            self._remember_probe({
-                "running": bool(st.get("running")), "pid": st.get("pid"),
-                "strategy": str(res.get("best") or ""), "install": cfg.dir,
-                "state": str(entry.get("state") or ""),
-                "count": sum(1 for t in targets.values()
-                             if isinstance(t, dict) and t.get("ok")),
-                "total": len(targets), "targets": targets,
-                "checked_at": int(time.time())})
-        # цвета уже в кэше: scan кладёт их по ходу, JS перечитает сам
-        return res
-
-    def dpi_test_one(self, name: str = "") -> dict:
-        """«Проверить выбранную»: одна стратегия, тот же отчёт и цвет."""
-        cfg = self._cfg()
-        res = dpi.test_one(cfg, name=name or cfg.bat, log=self._log)
-        self._remember_probe(res.get("report"))
-        return res
-
-    def dpi_cancel(self) -> dict:
-        """«Прервать» перебор: помощник доедет до конца текущей стратегии."""
-        return dpi.cancel_scan()
-
-    def dpi_stop(self) -> dict:
-        """Остановка обхода по кнопке из карточки настроек."""
-        cfg = self._cfg()
-        res = dpi.stop(cfg, log=self._log)
-        self._remember_probe(res.get("report"))
-        return res
-
-    # -- реестр установок обхода (несколько версий и папок) --------------------
-    @staticmethod
-    def _bypass_issues(report: dict, lang: str) -> list:
-        """Коды отказов (folder/winws/strategies/lists) -> переведённые строки."""
-        return [tr(lang, f"sheet.dpi.issue.{code}") for code in report.get("issues", [])]
-
-    def bypass_list(self) -> dict:
-        """Реестр установок с актуальной проверкой каждой папки.
-
-        Проверка на каждый запрос, а не один раз при добавлении: папку могли
-        удалить или переименовать, и карточка обязана это показать.
-        """
-        data = dpi.registry_load()
-        items = []
-        active_path = None
-        for item in data["items"]:
-            report = dpi.validate_install(item["path"])
-            entry = dict(item)
-            entry["ok"] = report["ok"]
-            entry["layout"] = report["layout"]
-            entry["strategies"] = report["strategies"]
-            entry["issues"] = self._bypass_issues(report, self._lang)
-            if item.get("id") == data["active"]:
-                active_path = item["path"]
-            items.append(entry)
-        return {"active": data["active"], "items": items,
-                # цвета проверок - только у активной установки: стратегии
-                # у папок свои, чужие результаты рядом показывать нельзя
-                "tests": dpi.tests_load(active_path)}
-
-    def bypass_validate(self, path: str = "") -> dict:
-        """«Есть ли обходники в папке» - проверка для поля выбора."""
-        target = (path or "").strip()
-        report = dpi.validate_install(target)
-        return {"path": target, "ok": report["ok"], "layout": report["layout"],
-                "winws": report["winws"], "strategies": report["strategies"],
-                "issues": self._bypass_issues(report, self._lang)}
-
-    def bypass_detect(self) -> dict:
-        """Установки вне реестра: службы от service.bat и типовые папки."""
-        found = []
-        for report in dpi.registry_detect():
-            found.append({"path": report["path"], "layout": report["layout"],
-                          "strategies": report["strategies"],
-                          "issues": self._bypass_issues(report, self._lang)})
-        return {"found": found}
-
-    def bypass_add(self, path: str = "", select: bool = True) -> dict:
-        """Добавляет папку в реестр. select=False - регистрация без смены
-        активной установки (так заводит их автопоиск, не отбирая выбор)."""
-        target = (path or "").strip()
-        res = dpi.registry_add(target, select=bool(select))
-        if not res.get("ok"):
-            return {"ok": False, "path": target,
-                    "issues": self._bypass_issues(res.get("report", {}), self._lang)}
-        self._bump_ui()
-        return {"ok": True, "item": res["item"], "strategies": res["report"]["strategies"]}
-
-    def bypass_select(self, item_id: str = "") -> dict:
-        """Делает установку активной: её стратегии и подбор станут главными."""
-        res = dpi.registry_select(str(item_id or ""))
-        if res.get("ok"):
-            self._bump_ui()
-        return res
-
-    def bypass_remove(self, item_id: str = "") -> dict:
-        """Убирает установку из реестра (папку на диске не трогает)."""
-        res = dpi.registry_remove(str(item_id or ""))
-        if res.get("ok"):
-            self._bump_ui()
-        return res
-
-    # -- загрузка версий обхода с GitHub ----------------------------------------
-    # Два репозитория с готовыми бандлами: у bol-van/zapret-win-bundle
-    # релизов нет, поэтому для него отдаём архив ветки (zipball master).
-    GH_REPOS = ("Flowseal/zapret-discord-youtube", "bol-van/zapret-win-bundle")
-    GH_TTL = 900   # кэш списка версий: у GitHub 60 запросов/час без токена
-
-    def _gh_cache_path(self):
-        return dpi._probe_dir() / "github_releases.json"
-
-    def bypass_repos(self) -> dict:
-        """Репозитории, из которых можно скачать обход."""
-        return {"repos": list(self.GH_REPOS)}
-
-    def bypass_releases(self, repo: str = "") -> dict:
-        """Список версий репозитория: {"ok", "entries": [...]}.
-
-        GitHub бывает недоступен - тогда отдаём кэш (даже протухший) либо
-        переведённую ошибку, но никогда не пустой список молча.
-        """
-        repo = (repo or "").strip()
-        if repo not in self.GH_REPOS:
-            return {"ok": False, "error": tr(self._lang, "sheet.dpi.gh.bad_repo")}
-        cache = None
-        try:
-            cache = json.loads(self._gh_cache_path().read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cache = None
-        if isinstance(cache, dict) and isinstance(cache.get("repos"), dict) \
-                and repo in cache["repos"] and time.time() - (cache.get("ts") or 0) < self.GH_TTL:
-            return {"ok": True, "entries": cache["repos"][repo], "cached": True}
-        url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
-        try:
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "Synfronia", "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                payload = json.loads(resp.read().decode("utf-8", "replace"))
-        except Exception as exc:  # noqa: BLE001 - любая сетевая беда -> кэш/ошибка
-            if isinstance(cache, dict) and isinstance(cache.get("repos"), dict) and cache["repos"].get(repo):
-                return {"ok": True, "entries": cache["repos"][repo], "cached": True,
-                        "stale": True, "error": tr(self._lang, "sheet.dpi.gh.offline")}
-            self._log("warning", f"github: {repo}: {exc}")
-            return {"ok": False, "error": tr(self._lang, "sheet.dpi.gh.offline")}
-        entries = _release_entries(payload if isinstance(payload, list) else [], repo)
-        repos = cache.get("repos") if isinstance(cache, dict) and isinstance(cache.get("repos"), dict) else {}
-        repos = dict(repos)
-        repos[repo] = entries
-        try:
-            self._gh_cache_path().write_text(
-                json.dumps({"ts": int(time.time()), "repos": repos}, ensure_ascii=False),
-                encoding="utf-8")
-        except OSError:
-            pass
-        return {"ok": True, "entries": entries}
-
-    def bypass_download(self, repo: str = "", tag: str = "") -> dict:
-        """Скачивает версию, раскладывает в Bypass и регистрирует её.
-
-        Адрес берётся из списка версий (или собирается для zipball), а не из
-        запроса страницы: наружу уходят только два разрешённых репозитория.
-
-        Распаковка идёт в staging и только потом переносится в установку:
-        неудача не оставляет полусобранную папку; идентичный файл не
-        перезаписывается, поэтому занятый winws.exe (работающий обход) не
-        роняет всё скачивание - это и была ошибка «Permission denied:
-        ...\\bin\\winws.exe»; занятый и отличающийся файл даёт точную
-        ошибку gh.locked вместо общей «не удалось скачать».
-        """
-        listed = self.bypass_releases(repo)
-        if not listed.get("ok"):
-            return listed
-        entry = next((e for e in listed["entries"] if e.get("tag") == tag), None)
-        if not entry or not entry.get("url"):
-            return {"ok": False, "error": tr(self._lang, "sheet.dpi.gh.no_asset")}
-        safe = re.sub(r"[^A-Za-z0-9._-]", "_", tag or "x")
-        tmp = dpi._probe_dir() / f"bypass-{safe}.zip"
-        stage = dpi._probe_dir() / f"stage-{safe}"
-        install = None
-        try:
-            req = urllib.request.Request(entry["url"], headers={
-                "User-Agent": "Synfronia", "Accept": "application/octet-stream"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
-                while True:
-                    chunk = resp.read(1 << 16)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-            shutil.rmtree(stage, ignore_errors=True)
-            stage.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(tmp) as zf:
-                tops = {i.filename.split("/")[0].split("\\")[0]
-                        for i in zf.infolist() if i.filename}
-                top = next(iter(tops), "")
-                staged = stage / top if top else stage
-                install = dpi.bypass_root() / top if top else dpi.bypass_root()
-                dpi._extract_zip(zf, stage)
-            # сначала проверяем скачанное, и только потом трогаем установку
-            report = dpi.validate_install(staged)
-            if not report["ok"]:
-                return {"ok": False, "path": str(staged),
-                        "issues": self._bypass_issues(report, self._lang)}
-            locked = _merge_tree(staged, install)
-            for license_file in dpi._bundled_dir().glob("LICENSE*"):
-                try:
-                    shutil.copyfile(license_file, install / license_file.name)
-                except OSError:
-                    pass
-        except Exception as exc:  # noqa: BLE001 - сеть и архив чужие, падать нельзя
-            self._log("warning", f"github: {repo}@{tag}: {exc}")
-            return {"ok": False, "error": tr(self._lang, "sheet.dpi.gh.failed")}
-        finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-            shutil.rmtree(stage, ignore_errors=True)
-        if locked:
-            self._log("warning", f"github: {repo}@{tag}: заняты {', '.join(locked[:3])}")
-            return {"ok": False, "locked": locked,
-                    "error": tr(self._lang, "sheet.dpi.gh.locked")
-                              .replace("{f}", locked[0].split("/")[-1])}
-        res = dpi.registry_add(install, source="github", repo=repo, tag=tag)
-        if not res.get("ok"):
-            return {"ok": False, "path": str(install),
-                    "issues": self._bypass_issues(res.get("report", {}), self._lang)}
-        self._bump_ui()
-        return {"ok": True, "item": res["item"],
-                "strategies": res["report"]["strategies"]}
 
     def test_ftp(self) -> dict:
         """Проверка настроек FTP: подключается и сразу отключается."""

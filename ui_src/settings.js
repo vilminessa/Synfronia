@@ -13,7 +13,6 @@
   var fontsRev = -1;       // счётчик пересканирования шрифтов
   var langPainted = "";    // язык, под который сейчас нарисованы подписи
   var extra = {};          // часть get_initial: default_dir, transcoders, ffmpeg
-  var activeSection = "";
 
   var panelFields = {};    // путь настройки -> {spec, nodes, input, range, get, set}
   var panelButtons = {};   // id кнопки -> элемент
@@ -111,6 +110,14 @@
     if (spec.type === "note") {
       var note = el(spec.inline ? "span" : "div", "note", {id: spec.dom});
       if (spec.hidden) note.hidden = true;
+      // статичный текст пояснения задаётся в схеме ключом i18n (text, а для
+      // совместимости - label/note): data-i18n нужен, чтобы translateStatic
+      // обновил текст при смене языка; пустые пояснения наполняют команды
+      var noteKey = spec.text || spec.label || spec.note;
+      if (noteKey) {
+        note.setAttribute("data-i18n", noteKey);
+        note.textContent = t(noteKey);
+      }
       // перерисовываем при правке настроек только те пояснения, чьё содержимое
       // зависит от значения поля (остальные наполняют свои команды)
       if (NOTE_FILLERS[spec.note_source]) noteFillers[spec.note_source] = true;
@@ -706,7 +713,6 @@
     hideTip();
   }
 
-
   function switchSection(name) {
     hideTip();
     SETTINGS_SCHEMA.groups.forEach(function(group) {
@@ -715,11 +721,6 @@
       if (sec) sec.hidden = group.id !== name;
       if (item) item.classList.toggle("active", group.id === name);
     });
-    activeSection = name;
-    // вкладка «Обход» открылась - сразу показать состояние и замерить
-    // маршрут (дебаунс внутри refreshDpiState не даёт пинговать чаще
-    // раза в 10 секунд при быстром переключении туда-сюда)
-    if (name === "dpi") refreshDpiState(true);
   }
 
   // -- списки значений полей -------------------------------------------------
@@ -925,161 +926,9 @@
         note.textContent = (res && res.error) || t("sheet.ftp.test_fail");
       }
     },
-    // обход блокировок: каждая команда пишет в dpi-note ОДИН и тот же отчёт
-    // (вкл/выкл, сколько целей ответило, почему остальные молчат, время) -
-    // строка строится из свежего замера, а не из заготовки, иначе
-    // «Включить» похвалит маршрут, который «Проверить» опровергает
-    "dpi-probe": async function() {
-      var note = document.getElementById("dpi-note");
-      note.className = "note";
-      note.textContent = t("sheet.dpi.testing");
-      var res = await pywebview.api.dpi_probe();
-      renderDpiReport(note, res && res.report);
-    },
-    // одна выбранная стратегия: её цвет в списке и бейдж под селектом
-    "dpi-test-one": async function() {
-      var note = document.getElementById("dpi-note");
-      note.className = "note";
-      var name = configuredStrategy(panelFields["dpi.bat"]);
-      note.textContent = t("sheet.dpi.testing_one").replace("{name}", name);
-      dpiTesting = {name: name, i: 0, n: 0};
-      renderStatePlate();   // плашка показывает, что тестируется эта стратегия
-      var res = await pywebview.api.dpi_test_one(name);
-      if (res && res.error && !res.report) {
-        note.className = "note bad";
-        note.textContent = res.error;
-      } else {
-        renderDpiReport(note, res && res.report, name);
-      }
-      dpiTesting = null;
-      renderStatePlate();
-      refreshBypasses();   // цвет точки в списке и бейдж под селектом
-    },
-    // все стратегии: идёт минуты, поэтому кнопка превращается в «Прервать»,
-    // а пока помощник меряет - poll() двигает полоску и строки через
-    // __synfDpiProgress (ниже). Отмена не теряет проверенное.
-    "dpi-test-all": async function() {
-      var note = document.getElementById("dpi-note");
-      if (dpiTestRunning) {
-        note.textContent = t("sheet.dpi.cancelling");
-        await pywebview.api.dpi_cancel();
-        return;
-      }
-      dpiTestRunning = true;
-      setDpiTestButton(true);
-      dpiTesting = {name: "", i: 0, n: 0};   // плашка сразу в режиме теста
-      renderStatePlate();
-      note.className = "note";
-      note.textContent = t("sheet.dpi.scanning");
-      setDpiProgress({running: true, i: 0, n: 0, name: ""});
-      var res = await pywebview.api.dpi_scan();
-      dpiTestRunning = false;
-      dpiTesting = null;
-      setDpiTestButton(false);
-      setDpiProgress(null);
-      renderStatePlate();
-      refreshBypasses();   // итоговые цвета точек и бейдж
-      var tally = (res && res.tally) || {};
-      var line = t("sheet.dpi.tally")
-        .replace("{n}", String(tally.n || 0))
-        .replace("{full}", String(tally.full || 0))
-        .replace("{partial}", String(tally.partial || 0))
-        .replace("{none}", String(tally.none || 0));
-      if (res && res.cancelled) {
-        line = t("sheet.dpi.cancelled") + " " + line;
-      }
-      if (res && res.ok && res.best) {
-        note.className = "note ok";
-        note.textContent = line + " " +
-          t("sheet.dpi.scan_ok").replace("{name}", res.best);
-      } else if (tally.partial) {
-        // полного доступа нет, но что-то отвечает - оранжевым, не красным
-        note.className = "note warn";
-        note.textContent = line + " " +
-          ((res && res.error) || t("sheet.dpi.scan_fail"));
-      } else {
-        note.className = "note bad";
-        note.textContent = line + " " +
-          ((res && res.error) || t("sheet.dpi.scan_fail"));
-      }
-    },
-    "dpi-start": async function() {
-      var note = document.getElementById("dpi-note");
-      note.className = "note";
-      note.textContent = t("sheet.dpi.starting");
-      var res = await pywebview.api.dpi_start();
-      // отчёт есть даже при «уже работало»: раньше в этом случае печаталась
-      // заготовка «YouTube отвечает» безо всякой проверки
-      if (res && res.report) {
-        renderDpiReport(note, res.report);
-      } else {
-        note.className = "note bad";
-        note.textContent = (res && res.error) || t("sheet.dpi.start_fail");
-      }
-    },
-    "dpi-stop": async function() {
-      var note = document.getElementById("dpi-note");
-      note.className = "note";
-      var res = await pywebview.api.dpi_stop();
-      if (res && res.report) {
-        renderDpiReport(note, res.report);
-      } else {
-        note.className = "note bad";
-        note.textContent = (res && res.error) || t("sheet.dpi.stop_fail");
-      }
-    },
-    // тумблер прямо в плашке: включить/выключить, не скролля к кнопкам
-    // вниз; ответ пишется в строку и сразу же обновляет саму плашку
-    "dpi-state-toggle": async function() {
-      var note = document.getElementById("dpi-note");
-      var running = !!(dpiStatus && dpiStatus.running);
-      note.className = "note";
-      note.textContent = t(running ? "sheet.dpi.stop_ok" : "sheet.dpi.starting");
-      var res = running ? await pywebview.api.dpi_stop()
-                        : await pywebview.api.dpi_start();
-      if (res && res.report) renderDpiReport(note, res.report);
-      else {
-        note.className = "note bad";
-        note.textContent = (res && res.error) ||
-          t(running ? "sheet.dpi.stop_fail" : "sheet.dpi.start_fail");
-      }
-      // отчёт уже свежий (в нём и время), поэтому проба при следующем
-      // открытии вкладки не пойдёт - дебаунс считает от этой секунды
-      dpiProbeAt = Date.now();
-      refreshDpiState(false);
-    },
-    // установки обхода: выбор из реестра (модал) и пополнение реестра
-    "bypass-choose": function() { openBypassDialog(); },
-    "bypass-add": async function() {
-      var picked = await pywebview.api.browse_folder();
-      if (!picked) return;
-      var res = await pywebview.api.bypass_add(picked);
-      updateBypassNote(res && res.ok
-        ? t("sheet.dpi.added").replace("{p}", picked)
-        : ((res && res.issues || []).join(" ") || t("sheet.dpi.add_failed")));
-      refreshBypasses();
-    },
-    "bypass-detect": async function() {
-      var found = [];
-      try { found = (await pywebview.api.bypass_detect()).found || []; }
-      catch (e) { found = []; }
-      var added = 0;
-      for (var i = 0; i < found.length; i++) {
-        // найденное регистрируем, НО не делаем активным - иначе выбор
-        // пользователя слетал бы на каждый поиск
-        var res = await pywebview.api.bypass_add(found[i].path, false);
-        if (res && res.ok) added++;
-      }
-      await refreshBypasses();
-      updateBypassNote(t("sheet.dpi.detected").replace("{n}", String(added)));
-    },
-    "bypass-remove": async function() {
-      var sel = document.getElementById("dpi-install");
-      if (!sel || !sel.value) return;
-      var res = await pywebview.api.bypass_remove(sel.value);
-      if (res && res.ok) refreshBypasses();
-      else updateBypassNote(t("sheet.dpi.remove_failed"));
-    }
+    // Diaspas - отдельное приложение для обхода блокировок: карточка только
+    // рекомендует его, а кнопка открывает страницу проекта
+    "open-diaspas": function() { pywebview.api.open_diaspas_page(); },
   };
   var NOTE_FILLERS = {ftpDirNote: updateFtpDirNote, fontPreview: updateFontPreview,
                       tipPreview: updateTipPreview};
@@ -1174,8 +1023,6 @@
     if (spec.setting) pywebview.api.save_setting(spec.setting, value);
     // папка загрузки - не настройка: Python помнит её до конца сеанса
     if (spec.path === "dl.dest") pywebview.api.set_dest(value);
-    // смена стратегии меняет, чей цвет показывает бейдж под селектом
-    if (key === "dpi.bat") updateStrategyBadge();
     syncTipForces();
     applyVisibility();
     refreshNotes();
@@ -1194,493 +1041,8 @@
       else f.set(value === undefined || value === null ? (spec.default || "") : String(value));
       if (f.range) f.range.value = f.get();
     });
-    // get_initial асинхронен: ранний рендр списка стратегий мог подсветить не
-    // то значение, поэтому при каждом приходе настроек модал перерисовываем
-    var dlg = document.getElementById("bypass-dialog");
-    if (dlg && !dlg.hidden) renderStrategyRows();
-    // и бейдж под селектом - он показывает цвет стратегии из той же настройки
-    updateStrategyBadge();
   }
 
-  // -- выбор обхода: пикер в панели, модал со списком и загрузкой версий ------
-  // Реестр живёт в Python (bypasses.json), здесь - только отображение:
-  // селект в панели, строки в модале и список версий из GitHub.
-  var bypasses = [];
-  var bypassActive = null;
-  var bypassRepos = [];
-  var bypassRepo = "";
-  // цвета проверок стратегий {имя: {state, ts, ms}}: приходят из
-  // bypass_list() и подклеиваются по ходу «Проверить все»
-  var bypassTests = {};
-  // идёт ли перебор: кнопка в этом состоянии просит «Прервать»
-  var dpiTestRunning = false;
-
-  function activeInstall() {
-    for (var i = 0; i < bypasses.length; i++) {
-      if (bypasses[i].id === bypassActive) return bypasses[i];
-    }
-    return null;
-  }
-
-  function buildBypassOptions() {
-    var sel = document.getElementById("dpi-install");
-    if (!sel || !bypasses.length) return;
-    fillSelectNode(sel, bypasses.map(function(b) { return [b.id, b.path]; }), bypassActive);
-  }
-
-  // Текущая стратегия берётся из настройки, а не из самого селекта: до
-  // заполнения списка селект пуст и вернул бы первый попавшийся пункт.
-  function configuredStrategy(f) {
-    if (!f) return "";
-    var value = valueOf(f.spec);
-    if (value === undefined || value === null || value === "") value = f.get();
-    return String(value || "");
-  }
-
-  // Список стратегий активной установки. Свободный ввод заменён на выбор:
-  // значение настройки остаётся в списке даже если его там больше нет
-  // (иначе селект молча показал бы чужую строку).
-  function buildStrategyOptions() {
-    var f = panelFields["dpi.bat"];
-    if (!f || !f.input) return;
-    var active = activeInstall();
-    var list = ((active && active.strategies) || []).slice();
-    var current = configuredStrategy(f);
-    if (current && list.indexOf(current) === -1) list.unshift(current);
-    if (!list.length) return;   // установка без стратегий - значение не трогаем
-    fillSelectNode(f.input, list.map(function(name) { return [name, name]; }), current);
-  }
-
-  // Пояснение под селектом: сколько установок, какая активна и есть ли у неё
-  // проблемы (нет winws / нет стратегий / нет списков).
-  function updateBypassNote(text) {
-    var note = document.getElementById("dpi-install-note");
-    if (!note) return;
-    if (text) { note.textContent = text; return; }
-    var cur = activeInstall();
-    if (!cur) { note.textContent = t("sheet.dpi.note.none"); return; }
-    note.textContent = t(cur.ok ? "sheet.dpi.note.ok" : "sheet.dpi.note.bad")
-      .replace("{n}", String(bypasses.length))
-      .replace("{s}", String((cur.strategies || []).length))
-      .replace("{p}", (cur.issues || []).join(" ") || "-");
-  }
-
-  async function refreshBypasses() {
-    try {
-      var res = await pywebview.api.bypass_list();
-      bypasses = (res && res.items) || [];
-      bypassActive = (res && res.active) || null;
-      bypassTests = (res && res.tests) || {};
-      // value_source поля «Активный обход» читает extra.bypass_active, а
-      // fillSettings идёт каждый тик poll: без этой строки селект каждый раз
-      // возвращался бы к значению на момент старта приложения - выбор
-      // «слетал» обратно на D:\zapret-1.10.2 спустя секунду
-      extra.bypass_active = bypassActive || "";
-    } catch (e) { console.error("bypass list:", e); }
-    buildBypassOptions();
-    buildStrategyOptions();
-    updateBypassNote();
-    renderInstallRows();
-    renderStrategyRows();
-    updateStrategyBadge();
-  }
-
-  function renderInstallRows() {
-    var list = document.getElementById("bypass-install-list");
-    if (!list) return;
-    list.innerHTML = "";
-    if (!bypasses.length) {
-      var empty = document.createElement("li");
-      empty.className = "bypass-row muted";
-      empty.textContent = t("sheet.dpi.note.none");
-      list.appendChild(empty);
-      return;
-    }
-    bypasses.forEach(function(item) {
-      var li = document.createElement("li");
-      li.className = "bypass-row" + (item.id === bypassActive ? " active" : "");
-      var name = document.createElement("span");
-      name.className = "bypass-row-name";
-      name.textContent = item.path;
-      var mark = document.createElement("span");
-      mark.className = "bypass-row-mark";
-      mark.textContent = item.ok
-        ? t("sheet.dpi.row.ok").replace("{s}", String((item.strategies || []).length))
-        : ((item.issues || []).join(" ") || t("sheet.dpi.row.bad"));
-      li.appendChild(name);
-      li.appendChild(mark);
-      li.addEventListener("click", function() {
-        pywebview.api.bypass_select(item.id).then(function(res) {
-          if (res && res.ok) refreshBypasses();
-        });
-      });
-      list.appendChild(li);
-    });
-  }
-
-  // Стратегии активной установки прямо в диалоге: пользователь видит, сколько
-  // их доступно, и выбирает из них же - селект в панели показывает то же самое
-  function renderStrategyRows() {
-    var list = document.getElementById("bypass-strategy-list");
-    if (!list) return;
-    list.innerHTML = "";
-    var active = activeInstall();
-    var names = ((active && active.strategies) || []).slice();
-    if (!names.length) {
-      var empty = document.createElement("li");
-      empty.className = "bypass-row muted";
-      empty.textContent = active ? t("sheet.dpi.note.none") : "";
-      list.appendChild(empty);
-      return;
-    }
-    var field = panelFields["dpi.bat"];
-    var current = configuredStrategy(field);
-    names.forEach(function(name) {
-      var li = document.createElement("li");
-      li.className = "bypass-row" + (name === current ? " active" : "");
-      var rec = bypassTests[name];
-      // точка состояния: зелёный/оранжевый/красный из цветов темы,
-      // серый - ещё не проверяли; подсказка своя (data-tip), нативный
-      // title в карточке запрещён - он спорит с движком подсказок
-      var dot = document.createElement("span");
-      dot.className = "dot" + (rec ? " " + rec.state : "");
-      setTip(dot, rec
-        ? t("sheet.dpi.badge." + (rec.state === "full" ? "full"
-                                  : rec.state === "partial" ? "partial" : "none")) +
-          " · " + new Date((rec.ts || 0) * 1000).toLocaleString()
-        : t("sheet.dpi.badge.unknown"));
-      li.appendChild(dot);
-      var label = document.createElement("span");
-      label.className = "bypass-row-name";
-      label.textContent = name;
-      li.appendChild(label);
-      li.addEventListener("click", function() {
-        pywebview.api.save_setting("dpi_bat", name).then(function() {
-          renderStrategyRows();
-          if (field) field.set(name);
-          updateBypassNote(t("sheet.dpi.strategy_picked").replace("{s}", name));
-        });
-      });
-      list.appendChild(li);
-    });
-  }
-
-  // -- строка состояния маршрута: один отчёт для всех кнопок ---------------
-  // Формат: «обход вкл (pid N) · 3/4 целей · поток: таймаут · 14:22:07».
-  // Цвет строки берётся из состояния темы (--ok/--warn/--err), поэтому
-  // «полный/частичный/нет доступа» читается и без слов.
-  function renderDpiReport(note, report, prefix) {
-    if (!note) return;
-    if (!report) {
-      note.className = "note bad";
-      return;
-    }
-    var head = report.running
-      ? t("sheet.dpi.st.on").replace("{pid}", String(report.pid || "?"))
-      : t("sheet.dpi.st.off");
-    var line = t("sheet.dpi.st.count")
-      .replace("{ok}", String(report.count || 0))
-      .replace("{n}", String(report.total || 0));
-    var bad = [];
-    var knownWhy = {timeout: 1, conn: 1, tls: 1, http: 1, empty: 1};
-    var targets = report.targets || {};
-    Object.keys(targets).forEach(function(name) {
-      var one = targets[name];
-      if (one && one.ok) return;
-      var why = (one && one.why) ? String(one.why) : "unknown";
-      // известные причины - переводом, остальное (включая error:...) как есть
-      var whyText = knownWhy[why] ? t("sheet.dpi.why." + why) : why;
-      bad.push(t("sheet.dpi.t." + name) + ": " + whyText);
-    });
-    if (bad.length) line += " · " + bad.join(", ");
-    var parts = [];
-    if (prefix) parts.push(prefix);
-    parts.push(head, line);
-    if (report.checked_at) {
-      parts.push(new Date(report.checked_at * 1000).toLocaleTimeString());
-    }
-    note.textContent = parts.join(" · ");
-    note.className = "note " + (report.state === "full" ? "ok"
-                                : report.state === "partial" ? "warn" : "bad");
-  }
-
-  // Полоса хода перебора: ширину задаёт CSS-переменная --p, сам элемент -
-  // та же пояснительная строка, что и dpi-note (поле из схемы)
-  function setDpiProgress(p) {
-    var bar = document.getElementById("dpi-progress");
-    if (!bar) return;
-    if (!p || !p.running) { bar.hidden = true; return; }
-    var pct = p.n ? Math.min(100, Math.round(100 * p.i / p.n)) : 0;
-    bar.hidden = false;
-    bar.style.setProperty("--p", pct + "%");
-    bar.setAttribute("role", "progressbar");
-    bar.setAttribute("aria-valuenow", String(pct));
-    bar.setAttribute("aria-valuemin", "0");
-    bar.setAttribute("aria-valuemax", "100");
-  }
-
-  function setDpiTestButton(running) {
-    var btn = panelButtons["dpi-test-all"];
-    if (!btn) return;
-    var cap = btn.querySelector("label") || btn;
-    cap.textContent = t(running ? "sheet.dpi.cancel" : "sheet.dpi.test_all");
-    btn.classList.toggle("busy", running);
-  }
-
-  // Пока помощник меряет, poll() присылает ход сюда: строка показывает
-  // текущую стратегию и её цвет, точки в модале загораются по мере
-  // проверки. null не обрабатывается - итогом занимается сама кнопка,
-  // чтобы не дублировать текст.
-  window.__synfDpiProgress = function(p) {
-    if (!p || !p.running) return;
-    dpiTestRunning = true;
-    dpiTesting = {name: p.name || "", i: p.i || 0, n: p.n || 0};
-    setDpiProgress(p);
-    renderStatePlate();   // плашка называет тестируемую стратегию, а не настроенную
-    var results = p.results || [];
-    var last = results[results.length - 1];
-    var note = document.getElementById("dpi-note");
-    if (note) {
-      var line = t("sheet.dpi.progress")
-        .replace("{i}", String(p.i || 0))
-        .replace("{n}", String(p.n || 0))
-        .replace("{name}", p.name || "");
-      if (last) {
-        line += " · " + (last.state === "full" ? "✓"
-                         : last.state === "partial" ? "△" : "✗");
-      }
-      note.className = "note";
-      note.textContent = line;
-    }
-    if (results.length) {
-      var now = Math.floor(Date.now() / 1000);
-      results.forEach(function(r) {
-        if (r && r.name) {
-          bypassTests[r.name] = {state: r.state || "none", ts: now,
-                                 ms: r.ms || 0};
-        }
-      });
-      var dlg = document.getElementById("bypass-dialog");
-      if (dlg && !dlg.hidden) renderStrategyRows();
-    }
-  };
-
-  // Бейдж под селектом «Файл стратегии»: цвет и когда проверяли.
-  // Нативный select пункты не красит, поэтому состояние - отдельной строкой
-  function updateStrategyBadge() {
-    var note = document.getElementById("dpi-bat-note");
-    if (!note) return;
-    var name = configuredStrategy(panelFields["dpi.bat"]);
-    var rec = name ? bypassTests[name] : null;
-    if (!rec) {
-      note.className = "note";
-      note.textContent = t("sheet.dpi.badge.unknown");
-      return;
-    }
-    var key = rec.state === "full" ? "full" : rec.state === "partial"
-      ? "partial" : "none";
-    note.className = "note " + (rec.state === "full" ? "ok"
-                                : rec.state === "partial" ? "warn" : "bad");
-    note.textContent = t("sheet.dpi.badge." + key) + " · " +
-      new Date((rec.ts || 0) * 1000).toLocaleString();
-  }
-
-  // -- плашка состояния: включён ли обход вообще ---------------------------
-  // Две правды отдельно и не смешиваются: что запущено (точка, снимок
-  // процессов, всегда свежий) и что отвечало последним (время пробы).
-  var dpiStatus = null;            // ответ dpi_status()/poll
-  var dpiProbeAt = 0;              // когда меряли маршрут (дебаунс)
-  var dpiProbeBusy = false;        // вторая параллельная проба не нужна
-  var DPI_PROBE_DEBOUNCE = 10000;  // быстрое переключение вкладок не пингует
-  // что тестируется прямо сейчас {name, i, n}: пока идёт прогон, плашка
-  // называет тестируемую стратегию, а не настроенную (иначе сверху горит
-  // последняя выбранная, в строке внизу - совсем другая)
-  var dpiTesting = null;
-
-  function dpiStateKey(st) {
-    if (!st) return "";
-    var p = st.last_probe || {};
-    return [st.running, st.pid, st.strategy, p.checked_at, p.state,
-            p.count, p.total].join("|");
-  }
-
-  function setDpiStateButton(running) {
-    var btn = panelButtons["dpi-state-toggle"];
-    if (!btn) return;
-    var cap = btn.querySelector("label") || btn;
-    cap.textContent = t(running ? "sheet.dpi.stop" : "sheet.dpi.start");
-    // пока идёт прогон, тумблер молчит: старт/стоп посреди перебора
-    // сломали бы помощнику его чередование запусков
-    btn.disabled = !!dpiTesting;
-  }
-
-  function renderStatePlate() {
-    var plate = document.getElementById("dpi-state");
-    if (!plate) return;
-    var st = dpiStatus;
-    if (!st) { plate.textContent = ""; return; }
-    var probe = st.last_probe || null;
-    plate.textContent = "";
-    var dot = document.createElement("span");
-    dot.className = "state-dot" + (st.running ? " on" : "");
-    plate.appendChild(dot);
-    var main = document.createElement("span");
-    main.className = "state-main";
-    if (dpiTesting) {
-      main.textContent = (dpiTesting.name
-        ? t("sheet.dpi.st.testing").replace("{name}", dpiTesting.name)
-        : t("sheet.dpi.scanning")) +
-        (dpiTesting.n ? " · " + dpiTesting.i + "/" + dpiTesting.n : "");
-    } else {
-      main.textContent = (st.running
-        ? t("sheet.dpi.st.on").replace("{pid}", String(st.pid || "?"))
-        : t("sheet.dpi.st.off")) + (st.strategy ? " · " + st.strategy : "");
-    }
-    plate.appendChild(main);
-    var route = document.createElement("span");
-    if (!probe) {
-      route.className = "state-route none";
-      route.textContent = t("sheet.dpi.state.none");
-    } else {
-      route.className = "state-route " + (probe.state === "full" ? "ok"
-                            : probe.state === "partial" ? "warn" : "bad");
-      route.textContent = t("sheet.dpi.state.checked")
-        .replace("{time}", new Date((probe.checked_at || 0) * 1000)
-                             .toLocaleTimeString())
-        .replace("{ok}", String(probe.count || 0))
-        .replace("{n}", String(probe.total || 0));
-    }
-    plate.appendChild(route);
-    setDpiStateButton(!!st.running);
-  }
-
-  // Обновление плашки: сначала локальное состояние, при withProbe - и свежая
-  // проба маршрута (ровно по открытию вкладки «Обход», с дебаунсом: быстрое
-  // переключение вкладок туда-сюда не плодит пинги сети)
-  async function refreshDpiState(withProbe) {
-    try {
-      dpiStatus = await pywebview.api.dpi_status();
-    } catch (e) { console.error("dpi status:", e); }
-    renderStatePlate();
-    if (!withProbe) return;
-    var now = Date.now();
-    if (dpiProbeBusy || now - dpiProbeAt < DPI_PROBE_DEBOUNCE) return;
-    dpiProbeBusy = true;
-    dpiProbeAt = now;
-    try {
-      var res = await pywebview.api.dpi_probe();
-      if (res && res.report) {
-        dpiStatus = {running: !!res.report.running, pid: res.report.pid,
-                     strategy: res.report.strategy, install: res.report.install,
-                     last_probe: res.report};
-      }
-    } catch (e) { console.error("dpi probe:", e); }
-    dpiProbeBusy = false;
-    renderStatePlate();
-  }
-
-  // карточка открылась (вызывает app.js): если пользователь остался на
-  // «Обходе», состояние надо показать сразу, а маршрут - замерить свежо
-  window.synfSettingsShown = function() {
-    if (activeSection === "dpi") refreshDpiState(true);
-  };
-
-  function openBypassDialog() {
-    var dlg = document.getElementById("bypass-dialog");
-    if (!dlg) return;
-    dlg.hidden = false;
-    refreshBypasses().then(loadBypassRepos);
-  }
-
-  function closeBypassDialog() {
-    var dlg = document.getElementById("bypass-dialog");
-    if (dlg) dlg.hidden = true;
-  }
-
-  async function loadBypassRepos() {
-    var row = document.getElementById("bypass-repo-row");
-    if (!row) return;
-    if (!bypassRepos.length) {
-      try { bypassRepos = (await pywebview.api.bypass_repos()).repos || []; }
-      catch (e) { bypassRepos = []; }
-    }
-    if (!bypassRepo && bypassRepos.length) bypassRepo = bypassRepos[0];
-    row.innerHTML = "";
-    bypassRepos.forEach(function(repo) {
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bypass-repo" + (repo === bypassRepo ? " active" : "");
-      btn.textContent = repo.split("/")[1] || repo;
-      btn.title = repo;
-      btn.addEventListener("click", function() {
-        bypassRepo = repo;
-        loadBypassRepos();
-      });
-      row.appendChild(btn);
-    });
-    await loadBypassReleases();
-  }
-
-  async function loadBypassReleases() {
-    var list = document.getElementById("bypass-release-list");
-    var note = document.getElementById("bypass-download-note");
-    if (!list) return;
-    list.innerHTML = "";
-    var pending = document.createElement("li");
-    pending.className = "bypass-row muted";
-    pending.textContent = t("sheet.dpi.gh.loading");
-    list.appendChild(pending);
-    var res;
-    try { res = await pywebview.api.bypass_releases(bypassRepo); }
-    catch (e) { res = {ok: false, error: String(e)}; }
-    list.innerHTML = "";
-    if (!res || !res.ok) {
-      var err = document.createElement("li");
-      err.className = "bypass-row muted";
-      err.textContent = (res && res.error) || t("sheet.dpi.gh.offline");
-      list.appendChild(err);
-      return;
-    }
-    if (note) note.textContent = res.stale ? t("sheet.dpi.gh.stale") : "";
-    (res.entries || []).forEach(function(entry) {
-      var li = document.createElement("li");
-      li.className = "bypass-row";
-      var label = document.createElement("span");
-      label.className = "bypass-row-name";
-      label.textContent = entry.branch ? t("sheet.dpi.gh.branch") : (entry.tag || entry.name);
-      var size = document.createElement("span");
-      size.className = "bypass-row-mark";
-      size.textContent = entry.size ? (Math.round(entry.size / 1048576) + " MB") : "";
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bypass-row-btn";
-      btn.textContent = t("sheet.dpi.gh.get");
-      btn.addEventListener("click", function() { downloadBypass(entry, btn); });
-      li.appendChild(label);
-      li.appendChild(size);
-      li.appendChild(btn);
-      list.appendChild(li);
-    });
-  }
-
-  async function downloadBypass(entry, btn) {
-    var note = document.getElementById("bypass-download-note");
-    if (!note || !btn || btn.disabled) return;
-    btn.disabled = true;
-    note.textContent = t("sheet.dpi.gh.downloading");
-    var res;
-    try { res = await pywebview.api.bypass_download(bypassRepo, entry.tag); }
-    catch (e) { res = {ok: false, error: String(e)}; }
-    btn.disabled = false;
-    if (res && res.ok) {
-      note.textContent = t("sheet.dpi.gh.done")
-        .replace("{s}", String((res.strategies || []).length));
-      refreshBypasses();
-    } else {
-      note.textContent = (res && (res.error || (res.issues || []).join(" ")))
-        || t("sheet.dpi.gh.failed");
-    }
-  }
 
   function bindSettings() {
     Object.keys(panelFields).forEach(function(key) {
@@ -1705,29 +1067,6 @@
     Object.keys(ACTIONS).forEach(function(dom) {
       if (panelButtons[dom]) panelButtons[dom].addEventListener("click", function() { ACTIONS[dom](); });
     });
-    // модал выбора обхода живёт вне панели полей - вешаем кнопки сами
-    [["bypass-dialog-close", closeBypassDialog],
-     ["bypass-dialog-done", closeBypassDialog],
-     ["bypass-dialog-add", ACTIONS["bypass-add"]],
-     ["bypass-dialog-detect", ACTIONS["bypass-detect"]],
-     ["bypass-dialog-remove", ACTIONS["bypass-remove"]]].forEach(function(pair) {
-      var node = document.getElementById(pair[0]);
-      if (node && pair[1]) node.addEventListener("click", pair[1]);
-    });
-    // при открытии вкладки «Обход»: первый раз показываем выбор, дальше -
-    // только обновляем данные (пикер и пояснение должны быть свежими)
-    var dpiNav = document.getElementById("nav-dpi");
-    if (dpiNav) dpiNav.addEventListener("click", function() {
-      refreshBypasses().then(function() {
-        if (!bypasses.length) openBypassDialog();
-      });
-    });
-    // список установок и пояснение под ним тянутся из Python сразу после
-    // монтирования полей - иначе селект пуст до первого действия
-    refreshBypasses();
-    // плашка состояния: локально, без пробы - маршрут замерится, только
-    // когда пользователь откроет вкладку «Обход»
-    refreshDpiState(false);
   }
 
   // Условия видимости описаны в схеме (visible_if) - здесь только их применение.
@@ -1788,15 +1127,6 @@
       FONT_PICK.weight = node.value || "";
       setFontVar("--font-weight", FONT_PICK.weight);
       refreshNotes();   // предпросмотр сразу показывает новую толщину
-    });
-    // выбор установки обхода: поле транзиентно (живёт в реестре), поэтому
-    // сохранять в settings.json нечего - зеркалом dpi_dir занимается Python
-    onChange("dpi.install", function(node) {
-      if (!node.value) return;
-      pywebview.api.bypass_select(node.value).then(function(res) {
-        if (res && res.ok) refreshBypasses();
-        else updateBypassNote(t("sheet.dpi.select_failed"));
-      });
     });
   }
 
@@ -1984,11 +1314,4 @@
       reloadFonts();
     }
     fontDlState(st);
-    // плашка состояния: пока карточка открыта, Python присылает локальный
-    // снимок winws (без сети) - так видно, что оркестрация подняла обход
-    // во время качки или погасила после, хотя кнопок никто не нажимал
-    if (st.bypass_state && dpiStateKey(st.bypass_state) !== dpiStateKey(dpiStatus)) {
-      dpiStatus = st.bypass_state;
-      renderStatePlate();
-    }
   }

@@ -444,99 +444,23 @@ def main() -> int:
     ok("restore_builtin_themes" in inspect.getsource(gui.Api.download_themes),
        "команда зовёт восстановление из themes.py")
 
-    section("9. перенос staging в установку уважает занятые файлы")
-    stage = _iso / "stage" / "bundle"
-    (stage / "bin").mkdir(parents=True)
-    (stage / "bin" / "winws.exe").write_bytes(b"MZ-same")
-    (stage / "bin" / "WinDivert.dll").write_bytes(b"new-bytes")
-    (stage / "general.bat").write_text("@echo off", encoding="ascii")
-    target = _iso / "install"
-    (target / "bin").mkdir(parents=True)
-    # занятый, но идентичный: его как раз не надо трогать (это был баг)
-    (target / "bin" / "winws.exe").write_bytes(b"MZ-same")
-    # занятый и чужой: путь-каталог не даёт открыть файл на запись
-    (target / "bin" / "WinDivert.dll").mkdir()
-    locked = gui._merge_tree(stage, target)
-    ok((target / "general.bat").exists(), "новый файл перенесён")
-    ok((target / "bin" / "winws.exe").read_bytes() == b"MZ-same",
-       "идентичный занятый файл не перезаписывался")
-    ok(bool(locked) and locked[0].startswith("bin/WinDivert.dll"),
-       "занятый чужой файл собран в locked", str(locked))
-    ok((target / "bin" / "WinDivert.dll").is_dir(),
-       "занятый чужой файл остался как был")
-
-    section("10. плашка состояния: локально, без пробы сети")
-    api = gui.Api()
+    # 9. Diaspas: группа карточки ведёт на страницу проекта
+    section("9. Diaspas: кнопка ведёт на страницу проекта")
+    ok("open-diaspas" in page and "sheet.diaspas.note" in page,
+       "собранная страница содержит блок Diaspas (кнопка и пояснение)")
+    ok(callable(getattr(gui.Api, "open_diaspas_page", None)),
+       "Api.open_diaspas_page существует")
+    opened: list[str] = []
+    real_open = gui.webbrowser.open
+    gui.webbrowser.open = lambda url: opened.append(url)   # браузер не трогаем
     try:
-        # негатив главный: dpi_status() не имеет права мерять маршрут -
-        # плашка показывает состояние, а не создаёт пинг при каждом poll
-        real_probe, real_all = gui.dpi.probe_targets, gui.dpi.probe_all
-
-        def _no_network(timeout=0, names=None):
-            raise AssertionError("dpi_status обратился к сети")
-
-        gui.dpi.probe_targets = gui.dpi.probe_all = _no_network
-        try:
-            state = api.dpi_status()
-        finally:
-            gui.dpi.probe_targets, gui.dpi.probe_all = real_probe, real_all
-        ok(isinstance(state, dict)
-           and {"running", "pid", "strategy", "install", "last_probe"} <= set(state),
-           "dpi_status отдаёт состояние без обращения к сети", str(sorted(state)))
-        # кэш последней пробы: плашка помнит время, ничего не измеряя
-        report = {"running": True, "pid": 4242, "strategy": "general.bat",
-                  "install": "C:\\zapret", "state": "partial", "count": 3,
-                  "total": 4,
-                  "targets": {"web": {"ok": True, "ms": 10, "why": ""}},
-                  "checked_at": 1791150000}
-        api._remember_probe(report)
-        cached = api.dpi_status()["last_probe"]
-        ok(cached and cached["checked_at"] == 1791150000 and cached["count"] == 3,
-           "последняя проба запоминается и возвращается как есть", str(cached))
-        api._remember_probe({"ok": False, "error": "нет папки"})   # отказ без пробы
-        ok(api.dpi_status()["last_probe"] == cached,
-           "отказ до пробы не затирает кэш", str(api.dpi_status()["last_probe"]))
-        # состояние уходит в poll только пока открыта карточка
-        api._settings_open = False
-        ok(api.poll().get("bypass_state") is None,
-           "карточка закрыта - состояние в poll не считается")
-        api._settings_open = True
-        live = api.poll().get("bypass_state")
-        ok(isinstance(live, dict) and live.get("running") is not None
-           and live.get("last_probe", {}).get("checked_at") == 1791150000,
-           "карточка открыта - состояние и время пробы в poll", str(live))
-        api._settings_open = False
-
-        # негатив главный (п.109): dpi.py записал dpi_dir/dpi_bat мимо
-        # save_setting - выбор установки и подбор пишут на диск сами.
-        # Подменяем загрузчик настроек: состояние и poll обязаны увидеть
-        # ЕГО значения, а не снапшот, сделанный при старте приложения.
-        real_loader = gui.load_settings
-        marker = dict(real_loader())          # читаем реальные (только чтение)
-        marker["dpi_dir"] = r"C:\marker\bypass-1.10.3"
-        marker["dpi_bat"] = "marker-strategy.bat"
-        gui.load_settings = lambda: dict(marker)
-        try:
-            fresh = api.dpi_status()
-            cfg = api._cfg()
-            polled = api.poll()
-        finally:
-            gui.load_settings = real_loader
-        ok(fresh.get("install") == marker["dpi_dir"]
-           and fresh.get("strategy") == marker["dpi_bat"],
-           "dpi_status видит свежие настройки, а не снапшот при старте",
-           str((fresh.get("install"), fresh.get("strategy"))))
-        ok(cfg.dir == marker["dpi_dir"] and cfg.bat == marker["dpi_bat"],
-           "_cfg (все действия обхода) тоже берёт диск", str((cfg.dir, cfg.bat)))
-        ok(polled.get("settings", {}).get("dpi_dir") == marker["dpi_dir"],
-           "poll несёт панели свежие значения",
-           str(polled.get("settings", {}).get("dpi_dir")))
+        gui.Api().open_diaspas_page()
     finally:
-        with api._lock:
-            api._last_probe = None
-            api._settings_open = False
+        gui.webbrowser.open = real_open
+    ok(opened == [gui.DIASPAS_URL],
+       "кнопка открывает именно DIASPAS_URL", str(opened))
 
-    section("11. журнал в окне: пустая полезная нагрузка получает маркер")
+    section("10. журнал в окне: пустая полезная нагрузка получает маркер")
     # yt-dlp при отмене шлёт logger.error("ERROR: ") - строка без текста.
     # Окно и файл обязаны говорить одно и то же, поэтому маркер ставится до
     # раздвоения путей (Api._log -> file_log и буфер окна)

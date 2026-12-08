@@ -2,7 +2,10 @@
 
 Очистка гоняется на временных папках (реальный %LOCALAPPDATA% не трогаем),
 процессы только перечисляются, не завершаются. Меню проверяется смоуком:
-подсовываем stdin и ждём выхода с кодом 0.
+подсовываем stdin и ждём выхода с кодом 0; дополнительно MENU сверяется с
+build_actions() (взаимно однозначно, без дыр и дублей), а каждый пункт
+прогоняется через main() с подменёнными операциями - так ловится пункт,
+который печатается, но выбор отвечает «неизвестный пункт».
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,15 +52,10 @@ def make_tree(root: Path) -> None:
     (root / "bin").mkdir(parents=True)
     (root / "fonts").mkdir()
     (root / "logs").mkdir()
-    # пакет обхода - то, чего нельзя восстановить без сети: очистка его
-    # бережёт, и тест это обязан зафиксировать (так 1.10.1 была вычищена)
-    (root / "Bypass" / "zapret-x").mkdir(parents=True)
     (root / "bin" / "ffmpeg.exe").write_bytes(b"FF" * 100)
     (root / "fonts" / "MyFont.ttf").write_bytes(b"F" * 50)
     (root / "logs" / "app.log").write_text("строка\n", encoding="utf-8")
-    (root / "Bypass" / "zapret-x" / "winws.exe").write_bytes(b"MZ")
     (root / "settings.json").write_text("{}", encoding="utf-8")
-    (root / "bypasses.json").write_text("{}", encoding="utf-8")
 
 
 def main() -> int:
@@ -67,27 +66,22 @@ def main() -> int:
         preview = debug.preview(root, keep_bin=True)
         ok(any("оставляется" in l for l in preview), "preview помечает bin как сохраняемый")
         ok(any("settings.json" in l for l in preview), "preview показывает settings.json")
-        ok(any("Bypass" in l and "пакеты обхода" in l for l in preview),
-           "preview показывает сохраняемый пакет обхода", str([l for l in preview if "Bypass" in l]))
         ok(any("внимание" in l for l in preview),
-           "preview предупреждает, что удалятся настройки/реестр/кэш")
+           "preview предупреждает, что удалятся настройки")
         removed, errors = debug.clean_root(root, keep_bin=True)
         ok(not errors, "очистка с keep-bin без ошибок", str(errors))
         left = sorted(p.name for p in root.iterdir())
-        ok(left == ["Bypass", "bin", "logs"]
+        ok(left == ["bin", "logs"]
            and (root / "bin" / "ffmpeg.exe").is_file()
            and (root / "logs" / "app.log").is_file(),
-           "keep-bin: остаются bin, logs и пакет обхода", str(left))
-        ok((root / "Bypass" / "zapret-x" / "winws.exe").is_file(),
-           "негатив: пакет обхода не вычищен (именно из-за этого теряли 1.10.1)")
-        ok(removed == 3, "keep-bin: удалено 3 элемента (fonts, settings.json, bypasses.json)",
+           "keep-bin: остаются bin и logs", str(left))
+        ok(removed == 2, "keep-bin: удалено 2 элемента (fonts, settings.json)",
            str(removed))
         removed, errors = debug.clean_root(root, keep_bin=False)
         after_full = sorted(p.name for p in root.iterdir())
-        # уже почищено keep-bin: из оставшегося (bin, logs) полная удаляет
-        # два элемента, а пакет обхода бережёт всегда
-        ok(not errors and removed == 2 and after_full == ["Bypass"],
-           "полная очистка: всё удалено, кроме пакета обхода",
+        # уже почищено keep-bin: из оставшегося (bin, logs) полная удаляет оба
+        ok(not errors and removed == 2 and after_full == [],
+           "полная очистка: всё удалено",
            f"{removed} {errors} {after_full}")
         ok(root.is_dir(), "сама папка после очистки остаётся")
         missing, errors = debug.clean_root(Path(tmp) / "нет-папки", keep_bin=False)
@@ -177,152 +171,7 @@ def main() -> int:
     ok(debug.stop_app([{"ProcessId": 999999}]) == [],
        "stop_app: несуществующий PID не попадает в закрытые")
 
-    section("6. пакеты обхода")
-    ok(debug.WIPE_ITEM == "12"
-       and f"{debug.WIPE_ITEM}. Удалить пакеты обхода" in debug.MENU,
-       "пункт удаления пакетов есть в меню")
-    with tempfile.TemporaryDirectory(prefix="synf_wipe_") as tmp:
-        root = Path(tmp) / "Synfronia"
-        make_tree(root)
-        # вторая установка: уйти должна вся папка Bypass, а не одна пачка
-        (root / "Bypass" / "zapret-y" / "bin").mkdir(parents=True)
-        (root / "Bypass" / "zapret-y" / "bin" / "WinDivert.dll").write_bytes(b"ZZ")
-
-        inv = debug.bypass_inventory(root)
-        ok([n for n, _s in inv] == ["zapret-x", "zapret-y"],
-           "инвентаризация видит обе установки", str(inv))
-        lines = debug.preview_wipe(root)
-        ok(any("Bypass" in l and "2" in l for l in lines),
-           "preview: папка, число установок и размер", str(lines[:1]))
-        ok(any("внимание" in l and "GitHub" in l for l in lines),
-           "preview предупреждает о потере скачанных версий")
-        ok(any("реестра" in l for l in lines),
-           "preview предупреждает про вычистку реестра")
-        plain = debug.preview(root, keep_bin=True)
-        ok(any(f"пункт {debug.WIPE_ITEM}" in l for l in plain),
-           "очистка 1/2 отсылает к пункту удаления пакетов", str(plain[-2:]))
-
-        # негатив: занятый winws.exe не роняет удаление остального
-        real_unlink = Path.unlink
-
-        def _deny(self, *args, **kwargs):
-            if self.name == "winws.exe":
-                raise PermissionError(13, "файл занят")
-            return real_unlink(self, *args, **kwargs)
-
-        Path.unlink = _deny
-        try:
-            removed, left = debug.wipe_bypass(root)
-        finally:
-            Path.unlink = real_unlink
-        ok(any(line.startswith("zapret-x/winws.exe") for line in left),
-           "занятый winws.exe попал в отчёт «занято»", str(left))
-        ok(not (root / "Bypass" / "zapret-y").exists(),
-           "вторая установка удалилась несмотря на занятый файл соседа")
-        ok((root / "Bypass" / "zapret-x" / "winws.exe").is_file(),
-           "занятый файл остался на месте")
-        ok(removed > 0, "удалено элементов больше нуля", str(removed))
-        ok((root / "Bypass").is_dir(),
-           "неполная папка остаётся - видно, что именно не удалилось")
-
-        removed2, left2 = debug.wipe_bypass(root)
-        ok(not left2 and removed2 >= 1,
-           "без занятого файла удаление доходит до конца", str(left2))
-        ok(not (root / "Bypass").exists(), "пустая папка Bypass удалилась")
-
-    # решение об остановке: четыре исхода и ни одного лишнего dpi.stop
-    import dpi as dpi_mod
-
-    class Cfg:
-        pass
-
-    calls = {"stop": 0}
-    real_status, real_stop = dpi_mod.status, dpi_mod.stop
-    mute = lambda *_a: None  # noqa: E731 - вывод в тесте не нужен
-    try:
-        dpi_mod.status = lambda: {"running": False, "pid": None}
-        ok(debug.stop_running_bypass(Cfg(), accept=lambda: True, out=mute) == "idle",
-           "обход выключен -> idle")
-        ok(calls["stop"] == 0, "выключенный обход не трогается (dpi.stop не зовётся)")
-
-        dpi_mod.status = lambda: {"running": True, "pid": 4242}
-        ok(debug.stop_running_bypass(Cfg(), accept=lambda: False, out=mute) == "declined",
-           "пользователь отказал -> declined")
-
-        def _stop_fail(cfg):
-            calls["stop"] += 1
-            return {"ok": False, "error": "нет задачи"}
-
-        dpi_mod.stop = _stop_fail
-        ok(debug.stop_running_bypass(Cfg(), accept=lambda: True, out=mute) == "failed",
-           "остановка не удалась -> failed")
-
-        def _stop_ok(cfg):
-            calls["stop"] += 1
-            return {"ok": True, "running": True}
-
-        # стоп прошёл, но процесс не гаснет - удалять всё равно нельзя
-        dpi_mod.stop = _stop_ok
-        dpi_mod.status = lambda: {"running": True, "pid": 4242}
-        ok(debug.stop_running_bypass(Cfg(), accept=lambda: True, out=mute, wait=0.4)
-           == "failed", "процесс не погас -> failed")
-        ok(calls["stop"] == 2, "dpi.stop вызван ровно в двух сценариях", str(calls))
-
-        # успех: первый снимок - запущен, после стопа - погас
-        flips = {"n": 0}
-
-        def _flip():
-            flips["n"] += 1
-            return {"running": flips["n"] <= 1, "pid": 4242}
-
-        dpi_mod.status = _flip
-        dpi_mod.stop = lambda cfg: {"ok": True, "running": False}
-        ok(debug.stop_running_bypass(Cfg(), accept=lambda: True, out=mute, wait=1)
-           == "stopped", "остановка и погасший процесс -> stopped")
-    finally:
-        dpi_mod.status, dpi_mod.stop = real_status, real_stop
-
-    # реестр: записи о папках внутри Bypass вычищаются, чужие не трогаются
-    old_local = os.environ.get("LOCALAPPDATA")
-    iso = Path(tempfile.mkdtemp(prefix="synf_prune_"))
-    outside = Path(tempfile.mkdtemp(prefix="synf_outside_"))
-    os.environ["LOCALAPPDATA"] = str(iso)
-    try:
-        def plant(folder: Path) -> Path:
-            # валидная установка: winws + стратегия + lists (без lists
-            # validate_install откажет с кодом lists и в реестр не пойдёт)
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / "winws.exe").write_bytes(b"MZ")
-            (folder / "general.bat").write_text("@echo off", encoding="ascii")
-            (folder / "lists").mkdir()
-            return folder
-
-        keep_dir = plant(iso / "Synfronia" / "Bypass" / "zapret-keep")
-        gone = plant(iso / "Synfronia" / "Bypass" / "zapret-gone")
-        foreign = plant(outside / "zapret-c")
-        ok(all(dpi_mod.registry_add(str(p)).get("ok")
-               for p in (keep_dir, gone, foreign)),
-           "фикстура реестра собрана")
-        shutil.rmtree(gone)          # папка исчезла - как после wipe
-        pruned = debug.prune_registry(iso / "Synfronia")
-        items = dpi_mod.registry_load()["items"]
-        paths = {str(Path(str(i["path"])).resolve()) for i in items}
-        ok(pruned == 1, "вычищена ровно одна мёртвая запись", str(pruned))
-        ok(str(keep_dir.resolve()) in paths, "живая установка осталась")
-        ok(str(foreign.resolve()) in paths,
-           "чужая установка (вне Bypass) не трогается", str(paths))
-        active = dpi_mod.registry_load()["active"]
-        ok(active in {i["id"] for i in items} or active is None,
-           "active после вычистки указывает на существующее", str(active))
-    finally:
-        if old_local is None:
-            os.environ.pop("LOCALAPPDATA", None)
-        else:
-            os.environ["LOCALAPPDATA"] = old_local
-        shutil.rmtree(iso, ignore_errors=True)
-        shutil.rmtree(outside, ignore_errors=True)
-
-    section("7. меню (смоук)")
+    section("6. меню (смоук)")
     run = subprocess.run(
         [sys.executable, str(ROOT / "debug.py")],
         input="x\n7\n\n0\n", capture_output=True, timeout=60, cwd=str(ROOT),
@@ -332,14 +181,48 @@ def main() -> int:
     ok(run.returncode == 0, "меню выходит с кодом 0", str(run.returncode))
     ok("Synfronia" in out and "Выбор" in out, "меню печатает заголовок и приглашение")
     ok("неизвестный пункт" in out, "некорректный ввод отклонён", out[-300:])
+    numbers = sorted(int(n) for n in re.findall(r"^\s*(\d+)\.", debug.MENU, re.M))
+    ok(numbers == list(range(13)), "в меню пункты 0-12 без дыр", str(numbers))
+    # MENU и dispatch обязаны совпадать: у каждого пункта (0 - выход) есть
+    # обработчик, у каждого обработчика - пункт, номера без дыр и дублей.
+    action_nums = sorted(int(k) for k in debug.build_actions(ROOT, ROOT))
+    ok(action_nums == list(range(1, 13)),
+       "MENU <-> actions: обработчики 1-12 без дыр и дублей", str(action_nums))
+    ok(set(numbers) - {0} == set(action_nums),
+       "MENU <-> actions: каждый пункт имеет обработчик, каждый обработчик - пункт",
+       f"без обработчика: {sorted(set(numbers) - {0} - set(action_nums))}; "
+       f"без пункта: {sorted(set(action_nums) - set(numbers))}")
+
+    # и настоящий dispatch: выборы 1-12 прогоняются через main() с
+    # подменёнными операциями - «неизвестный пункт» не должен прозвучать
+    op_names = [n for n in dir(debug) if n.startswith("op_")]
+    real_ops, real_stdin = ({n: getattr(debug, n) for n in op_names}, sys.stdin)
+    called: list[str] = []
+    misses: list[int] = []
+    try:
+        for n in op_names:
+            setattr(debug, n, lambda name=n, *a, **k: called.append(name))
+        for choice in range(1, 13):
+            called.clear()
+            sys.stdin = io.StringIO(f"{choice}\n0\n")
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                debug.main()
+            if len(called) != 1 or "неизвестный пункт" in buf.getvalue():
+                misses.append(choice)
+    finally:
+        for n, fn in real_ops.items():
+            setattr(debug, n, fn)
+        sys.stdin = real_stdin
+    ok(not misses, "dispatch: каждый пункт 1-12 доходит до обработчика", str(misses))
     ok("Очистить служебные файлы Synfronia" in out, "пункт 11 присутствует в меню")
-    ok("Удалить пакеты обхода" in out, "пункт 12 присутствует в меню")
+    ok("Запустить и сразу следить за логом" in out,
+       "пункт 12 присутствует в меню")
     ok("список файлов логов" not in out or "нет" in out or "app_" in out,
        "пункт 7 отработал (логи есть или пусто)")
 
-    section("8. запуск и немедленное следение за логом (пункт 13)")
-    ok("13. Запустить и сразу следить за логом" in debug.MENU,
-       "пункт 13 есть в меню")
+    section("7. запуск и немедленное следение за логом (пункт 12)")
+    ok("12. Запустить и сразу следить за логом" in debug.MENU,
+       "пункт 12 есть в меню")
     with tempfile.TemporaryDirectory(prefix="synf_runfollow_") as tmp:
         fake_log = Path(tmp) / "app_2026-01-01.log"
         fake_log.write_text("старт 1\nстарт 2\n", encoding="utf-8")
@@ -384,7 +267,7 @@ def main() -> int:
             debug.find_app_processes, debug.log_files, debug.pause = \
                 real_busy, real_logs, real_pause
 
-    section("9. журналы: старые ANSI, свежие UTF-8, пустая полезная нагрузка")
+    section("8. журналы: старые ANSI, свежие UTF-8, пустая полезная нагрузка")
     with tempfile.TemporaryDirectory(prefix="synf_enc_") as tmp:
         lg = Path(tmp)
         ansi = lg / "old.log"

@@ -155,12 +155,26 @@ CORE_GROUPS = [
              "default": __version__, "in_panel": False},
         ],
     },
+    # Diaspas - отдельное приложение для обхода блокировок: группа только
+    # поясняет это и ведёт на его страницу. Стоит на месте прежней dpi
+    # (order 25), которую удалили вместе с обходчиком.
+    {
+        "id": "diaspas",
+        "label": "sheet.diaspas.group",
+        "order": 25,
+        "fields": [
+            {"type": "note", "transient": True, "dom": "diaspas-note",
+             "text": "sheet.diaspas.note"},
+            {"type": "actions", "transient": True, "buttons": [
+                {"dom": "open-diaspas", "label": "sheet.diaspas.open"},
+            ]},
+        ],
+    },
 ]
 
 # Модули, отдающие свои настройки: имя модуля -> id группы в нём.
 MODULE_GROUPS = (
     ("downloader", "dl"),
-    ("dpi", "dpi"),
     ("ftp", "ftp"),
 )
 

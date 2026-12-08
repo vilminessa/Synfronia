@@ -49,8 +49,7 @@ python debug.py
 | 6–9 | логи: хвост последнего файла, список, показ файла целиком, удаление |
 | 10 | следить за логом в реальном времени (Ctrl+C — назад в меню) |
 | 11 | убрать служебные файлы из `%TEMP%` (каталоги WebView2, артефакты пробников) |
-| 12 | удалить пакеты обхода (`Bypass\`) — сначала остановит работающий обход, потом пофайловое удаление с отчётом «занято» |
-| 13 | запустить приложение и **сразу** следить за журналом (первые строки старта не пролистываются мимо) |
+| 12 | запустить приложение и **сразу** следить за журналом (первые строки старта не пролистываются мимо) |
 
 Журналы читаются с учётом кодировки: свежие пишутся в UTF-8, старые
 `launcher.log` — в ANSI; `debug.py` различает кодировку построчно.
@@ -64,14 +63,14 @@ python debug.py
 ## Проверки
 
 ```bat
-python tools/check_settings.py          # схема настроек, переводы, карточка, обход
+python tools/check_settings.py          # схема настроек, переводы, карточка, Diaspas
 python tools/check_settings_overlay.py  # оверлей: сборка, Api, одно окно, плашка
 python tools/check_test_fonts.py        # встроенные шрифты и докачка (без сети)
 python tools/check_download_button.py   # кнопка «Скачать», массовая, оркестрация
 python tools/check_stop_download.py     # остановка: extractor-ретраи, kill ffmpeg
 python tools/check_tools_output.py      # ui.py актуален, скрипты печатают на любой кодовой странице
 python tools/check_release_yml.py       # линт release.yml и beta.yml: парность полос, пиннинг, permissions SLSA
-python tools/check_debug.py             # отладочная консоль: очистка, логи, пакеты обхода, меню
+python tools/check_debug.py             # отладочная консоль: очистка, логи, меню
 python tools/check_push_channel.py      # правила пуша/тегов
 python tools/check_webview_guard.py     # диагностика сирот WebView2
 python tools/check_ui_style.py          # библиотека стилей: util.css из шкал, слои, u-*
@@ -93,15 +92,14 @@ node  tools/ui_perf_probe.js            # производительность �
 на ней работают зонды и снимаются скриншоты для README:
 
 ```bat
-python tools/ui_probe_page.py --state bypass --theme liquid_glass
+python tools/ui_probe_page.py --state ftp --theme liquid_glass
 ```
 
 - `--settings` — карточка настроек сразу открыта;
 - `--theme <имя>` / `--lang <код>` — тема и язык страницы;
-- `--state <main|bulk|bypass|strategies|downloader|ftp>` — довести страницу
-  до нужного вида (открыть карточку и вкладку, модал стратегий, массовую
-  с отметками, заполнить поля FTP); для состояний с карточкой `--settings`
-  включается сам.
+- `--state <main|bulk|downloader|ftp>` — довести страницу до нужного вида
+  (открыть карточку и вкладку, массовую с отметками, заполнить поля FTP);
+  для состояний с карточкой `--settings` включается сам.
 
 Скриншоты README снимаются headless Edge в формате 16:10 (1600×1000):
 
@@ -163,8 +161,8 @@ python tools/build_ui.py --check    # проверить, что ui.py акту�
   кольцо фокуса `--focus-ring`) и варианты `.btn-outline` / `.btn-primary`
   / `.btn-ghost` с размерами `.btn-sm` / `.btn-lg`; прочие блоки — `.tab`,
   `.field`, `.icon-btn` / `.icon-btn-sm`. Существующие компоненты
-  (`.theme-actions`, `.bypass-*`) сгруппированы с вариант-классами в одном
-  правиле — один текст, обе точки применения.
+  (`.theme-actions`) сгруппированы с вариант-классами в одном правиле —
+  один текст, обе точки применения.
 
 Ручная правка `util.css` запрещена: её ловят и `build_ui.py --check`, и
 `tools/check_ui_style.py` — он же следит за упаковкой в слои, отсутствием
@@ -191,8 +189,6 @@ python tools/build_ui.py --check    # проверить, что ui.py акту�
 ```
 gui.py             - web-интерфейс (pywebview) + скрытый режим --selftest
 core.py            - фасад над модулями и точка входа `python core.py`
-dpi.py             - обход блокировок: пробы маршрута, запуск winws, подбор
-                     стратегий, реестр установок, помощник (bypass_runner.ps1)
 paths.py           - пути приложения и файловый журнал
 settings.py        - настройки (based_settings.json -> settings.json)
 i18n.py            - переводы интерфейса и статусов (6 языков)
@@ -205,7 +201,6 @@ ui_src/            - исходники интерфейса (html/css/js)
 ui.py              - сгенерированный из ui_src/ интерфейс (в репозитории)
 tools/             - сборщик ui.py, стамп версии из тега, зонды и проверки
 assets/fonts/      - вшитые тестовые шрифты (OFL 1.1) и их лицензии
-assets/bypass/     - вшитый пакет обхода (MIT) и его лицензия
 based_settings.json- настройки по умолчанию
 version.py         - версия (__version__) и подпись сборки (BUILD_LABEL)
 Synfronia.spec     - конфиг сборки exe
@@ -301,6 +296,14 @@ shallow-клона нет общей истории). Формат тега — 
 (например 553) не повторяется; пароль хранится в `settings.json` открытым
 текстом. Реализация — только `ftplib`, сторонние пакеты не нужны.
 
+### Diaspas (раздел в настройках)
+
+Группа `diaspas` стоит в карточке между загрузчиком и FTP и ничего не
+настраивает: это рекомендация отдельного приложения
+[Diaspas](https://github.com/vilminessa/Diaspas) на случай, когда YouTube не
+открывается. Кнопка «Открыть Diaspas» (`Api.open_diaspas_page`) открывает
+страницу проекта в браузере. Ключей настроек у группы нет.
+
 ### Темы
 
 Тема — папка `%LOCALAPPDATA%\Synfronia\themes\<имя>\` с `theme.json`:
@@ -346,6 +349,6 @@ shallow-клона нет общей истории). Формат тега — 
 Полный список компонентов и лицензий — в
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Ключевое: yt-dlp
 (Unlicense), pywebview/pythonnet (BSD/MIT), PyInstaller только для сборки
-(GPL-2.0+ с исключением), ffmpeg — внешний и в exe не входит, шрифт и пакет
-обхода — в комплекте (OFL-1.1 / MIT). Проверка подписи скачанного exe —
+(GPL-2.0+ с исключением), ffmpeg — внешний и в exe не входит, шрифт —
+в комплекте (OFL-1.1). Проверка подписи скачанного exe —
 в [README.md](README.md#license--disclaimer).
